@@ -1,0 +1,24 @@
+{
+  "pages": [
+    { "path": "pages/login/login", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/home/home", "style": { "navigationBarTitleText": "安心匣" } },
+    {
+      "path": "pages/list/list",
+      "style": { "navigationBarTitleText": "资料列表" }
+    },
+    {
+      "path": "pages/edit/edit",
+      "style": { "navigationBarTitleText": "编辑资料" }
+    },
+    { "path": "pages/detail/detail", "style": { "navigationBarTitleText": "资料详情" } },
+    { "path": "pages/reminders/reminders", "style": { "navigationBarTitleText": "提醒日程" } },
+    { "path": "pages/family/family", "style": { "navigationBarTitleText": "家庭与传承" } },
+    { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "安全与设置" } }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "安心匣",
+    "navigationBarBackgroundColor": "#ffffff",
+    "backgroundColor": "#f5f6f8"
+  }
+}

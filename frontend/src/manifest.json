@@ -1,0 +1,21 @@
+{
+  "name": "安心匣",
+  "appid": "__UNI__SECRET_APP_MVP",
+  "description": "个人隐私资料管理 MVP",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "uniStatistics": {
+    "enable": false
+  },
+  "h5": {
+    "title": "安心匣"
+  },
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false
+    },
+    "usingComponents": true
+  }
+}

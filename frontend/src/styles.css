@@ -1,0 +1,9 @@
+* { box-sizing: border-box; }
+.page { min-height: 100vh; padding: 32rpx; }
+.card { background: #fff; border-radius: 24rpx; padding: 30rpx; box-shadow: 0 8rpx 30rpx rgba(15, 23, 42, .05); }
+.primary-button { background: #1d4ed8; color: #fff; border-radius: 18rpx; font-size: 30rpx; }
+.empty { color: #94a3b8; text-align: center; padding: 100rpx 20rpx; }
+.muted { color: #64748b; }
+.mine-page { padding-bottom: 140rpx; }
+.mine-page .bottom-nav { position: fixed; z-index: 10; bottom: 0; left: 0; right: 0; height: 108rpx; background: rgba(255,255,255,.96); display: flex; justify-content: space-around; align-items: center; border-top: 1px solid #e2e8f0; font-size: 25rpx; color: #64748b; }
+.mine-page .bottom-nav .active { color: #2563eb; font-weight: 650; }
