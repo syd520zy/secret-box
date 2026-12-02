@@ -7,6 +7,24 @@
 - `backend/`：FastAPI + SQLite API，资料和附件使用 `backend/data/secret.key` 加密
 - `frontend/`：uni-app（Vue 3 + TypeScript）H5 前端
 - `产品方案.md`：完整产品方案
+- `PLAN.md`：信息管理改造范围、开发顺序和实际验收记录
+- `docs/1core-1gb-assessment.md`：小规格服务器资源实测、运行建议与验证边界
+
+## 信息管理改造进度
+
+资料库已支持全部资料浏览、标题搜索、类型与来源筛选、排序，以及 PC 列表/详情布局和手机导航。新增保存中断重试、延迟提交图片删除、共享操作权限反馈和网络失败提示。其他阶段以 `PLAN.md` 的勾选和验证记录为准。
+
+已补充银行卡模板、自定义字段、密码生成、字段复制和复制新建；敏感内容使用专用账户密码弹框验证。运行依赖可单独安装 `backend/requirements-runtime.txt`，开发与测试仍使用 `backend/requirements.txt`。OCR 默认单线程、单任务，超大图片会被拒绝。
+
+前端 API 地址可通过 `VITE_API_BASE` 指定；未设置时仍连接 `http://127.0.0.1:8000`。本地隔离验证示例：
+
+```powershell
+$env:VITE_API_BASE = "http://127.0.0.1:18080"
+cd frontend
+npm run dev:h5 -- --host 127.0.0.1 --port 15173
+```
+
+测试后端需另行启动并设置 `SECRET_APP_DATA_DIR` 指向独立测试目录；前端地址配置不会自动隔离数据库。
 
 ## 启动后端
 
@@ -63,6 +81,7 @@ npm run dev:h5
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 cd frontend
 npm run build:h5
+npm test
 ```
 
 当前自动化测试覆盖：登录与越权拒绝、六类资料、加密落盘、密码二次验证、加密附件、回收站恢复、提醒、家庭共享、紧急申请与拒绝、首页统计和导出。
