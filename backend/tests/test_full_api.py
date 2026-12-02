@@ -11,6 +11,11 @@ def create_app(tmp_path, monkeypatch):
     import app.full_app
     importlib.reload(app.database)
     importlib.reload(app.full_app)
+    # Explicit demo identities for isolated tests; production startup creates none.
+    with app.full_app.db() as connection:
+        for user_id, username, name, password in ((1, "owner", "测试本人", "owner123"), (2, "family", "测试家人", "family123")):
+            connection.execute("INSERT INTO app_users(id,username,display_name,password_hash) VALUES(?,?,?,?)", (user_id,username,name,app.full_app.hash_password(password)))
+    app.full_app.initialize()
     return app.full_app.app, app.database.DB_PATH
 
 
@@ -168,7 +173,7 @@ def test_edit_mask_keeps_password_and_restore_keeps_attachment(tmp_path, monkeyp
             assert (await client.post(f"{url}/reveal", headers=headers, json={"password": "owner123"})).json()["data"]["password"] == "original"
             image = (await client.post(f"{url}/images", headers=headers, files={"file": ("proof.png", b"proof", "image/png")})).json()
             await client.delete(url, headers=headers)
-            assert (await client.get(image["url"], headers=headers)).status_code == 404
+            assert (await client.get(image["url"], headers=headers)).status_code == 200
             await client.post(f"{url}/restore", headers=headers)
             assert (await client.get(image["url"], headers=headers)).content == b"proof"
 

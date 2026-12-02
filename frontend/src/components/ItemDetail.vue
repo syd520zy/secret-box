@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { api, fullImageUrl, type FamilyMember, type Item } from "../api";
+import { onHide } from "@dcloudio/uni-app";
+import { api, fullImageUrl, type FamilyMember, type Folder, type Item, type Reminder } from "../api";
+import { fileSize, isImage } from "../utils/attachments";
 import { categories, fields } from "../config";
 import { isSensitive, safeWebsite } from "../utils/credentials";
 import PasswordPrompt from "./PasswordPrompt.vue";
 
-const props = defineProps<{ itemId: number }>();
-const emit = defineEmits<{ changed: [] }>();
+const props = defineProps<{ itemId: number; deleted?: boolean }>();
+const emit = defineEmits<{ changed: []; organized: [] }>();
 const itemId = computed(() => props.itemId);
 const loading = ref(false);
 const error = ref("");
@@ -19,26 +21,50 @@ const pendingCopy = ref<string>();
 const family = ref<FamilyMember[]>([]);
 const selectedMember = ref(0);
 const permission = ref("view");
+const folders = ref<Folder[]>([]);
+const organizing = ref(false);
+const folderError = ref("");
+const relatedReminders = ref<Reminder[]>([]);
+const remindersError = ref("");
 const categoryInfo = computed(() => item.value ? categories[item.value.category] : null);
 const itemFields = computed(() => item.value ? fields[item.value.category] : []);
+let verificationVersion = 0;
+onHide(hideSensitive);
+function hideSensitive() {
+  verificationVersion++;
+  if (item.value) {
+    for (const key of Object.keys(item.value.data)) if (isSensitive(item.value.category, key) && item.value.data[key]) item.value.data[key] = "••••••••";
+    for (const field of item.value.custom_fields) if (field.kind === "hidden" && field.value) field.value = "••••••••";
+  }
+  revealPassword.value = false; showVerification.value = false; pendingCopy.value = undefined; verifying.value = false;
+}
 
 watch(itemId, loadItem, { immediate: true });
 
 async function loadItem() {
   const id = itemId.value;
   if (!id) return;
+  hideSensitive();
   loading.value = true;
   error.value = "";
   item.value = undefined;
   revealPassword.value = false;
   try {
-    const loaded = await api.get(id);
+    const loaded = await api.get(id, props.deleted);
     if (id !== itemId.value) return;
     item.value = loaded;
+    folderError.value = "";
+    try { folders.value = await api.folders(); }
+    catch (cause) { folderError.value = (cause as Error).message; }
     if (loaded.is_owner) {
       family.value = await api.family().catch(() => []);
       if (id !== itemId.value) return;
       selectedMember.value = family.value[0]?.member_id || 0;
+    }
+    relatedReminders.value = []; remindersError.value = "";
+    if (loaded.is_owner && !loaded.deleted_at) {
+      try { const result = await api.reminders(); if (id === itemId.value) relatedReminders.value = result.filter(entry => entry.item_id === id); }
+      catch (cause) { if (id === itemId.value) remindersError.value = (cause as Error).message; }
     }
   } catch (cause) {
     if (id === itemId.value) error.value = (cause as Error).message;
@@ -54,9 +80,7 @@ function displayValue(key: string, value: string) {
 
 function reveal() {
   if (revealPassword.value && item.value) {
-    for (const key of Object.keys(item.value.data)) if (isSensitive(item.value.category, key) && item.value.data[key]) item.value.data[key] = "••••••••";
-    for (const field of item.value.custom_fields) if (field.kind === "hidden" && field.value) field.value = "••••••••";
-    revealPassword.value = false;
+    hideSensitive();
     return;
   }
   verificationError.value = ""; pendingCopy.value = undefined; showVerification.value = true;
@@ -65,18 +89,19 @@ function reveal() {
 async function verify(password: string) {
   if (verifying.value) return;
   verifying.value = true;
+  const version = verificationVersion;
   try {
     const id = itemId.value;
-    const result = await api.reveal(id, password);
-    if (id !== itemId.value) return;
+    const result = await api.reveal(id, password, props.deleted);
+    if (id !== itemId.value || version !== verificationVersion) return;
     item.value = result; revealPassword.value = true; showVerification.value = false;
     if (pendingCopy.value) {
       const value = pendingCopy.value.startsWith("custom:") ? result.custom_fields.find(field => field.id === pendingCopy.value?.slice(7))?.value : result.data[pendingCopy.value];
-      if (value) uni.setClipboardData({ data: value });
+      if (value) copyValue(value);
       pendingCopy.value = undefined;
     }
-  } catch (error) { verificationError.value = (error as Error).message; }
-  finally { verifying.value = false; }
+  } catch (error) { if (version === verificationVersion) verificationError.value = (error as Error).message; }
+  finally { if (version === verificationVersion) verifying.value = false; }
 }
 
 function copyField(key: string, value: string, hidden = false) {
@@ -84,7 +109,11 @@ function copyField(key: string, value: string, hidden = false) {
   if (hidden && !revealPassword.value) {
     pendingCopy.value = key; verificationError.value = ""; showVerification.value = true; return;
   }
-  uni.setClipboardData({ data: value });
+  copyValue(value);
+}
+
+function copyValue(value: string) {
+  uni.setClipboardData({ data: value, fail: () => uni.showToast({ title: "复制失败，请手动选择内容复制", icon: "none" }) });
 }
 
 function openWebsite(value: string) {
@@ -101,9 +130,22 @@ async function share() {
   catch (error) { uni.showToast({ title: (error as Error).message, icon: "none" }); }
 }
 
+async function unshare(targetId:number){
+  try{await api.unshare(itemId.value,targetId);await loadItem();uni.showToast({title:'共享已撤销',icon:'success'});}
+  catch(cause){uni.showToast({title:(cause as Error).message,icon:'none'});}
+}
+
 function preview(index: number) {
   if (!item.value) return;
-  uni.previewImage({ current: index, urls: item.value.images.map((image) => fullImageUrl(image.url)) });
+  const file = item.value.images[index];
+  if (isImage(file)) {
+    const images = item.value.images.filter(isImage);
+    uni.previewImage({ current: images.findIndex(image => image.id === file.id), urls: images.map(image => fullImageUrl(image.url)) });
+  } else {
+    // #ifdef H5
+    window.open(fullImageUrl(file.url), "_blank", "noopener,noreferrer");
+    // #endif
+  }
 }
 
 function downloadImage(image: Item["images"][number]) {
@@ -141,6 +183,27 @@ async function archiveItem() {
   try { await api.archive(itemId.value); emit("changed"); }
   catch (cause) { uni.showToast({ title: (cause as Error).message, icon: "none" }); }
 }
+
+async function organize(data: { favorite?: boolean; folder_id?: number | null }) {
+  if (organizing.value) return;
+  organizing.value = true;
+  try { item.value = await api.preferences(itemId.value, data); revealPassword.value = false; emit("organized"); }
+  catch (cause) { uni.showToast({ title: (cause as Error).message, icon: "none" }); }
+  finally { organizing.value = false; }
+}
+
+async function restoreItem() {
+  try { await api.restore(itemId.value); emit("changed"); }
+  catch (cause) { uni.showToast({ title: (cause as Error).message, icon: "none" }); }
+}
+
+function purgeItem() {
+  uni.showModal({ title: "永久删除资料", content: "资料及全部附件将被永久删除，无法恢复。是否继续？", confirmText: "永久删除", confirmColor: "#b91c1c", success: async result => {
+    if (!result.confirm) return;
+    try { await api.purge(itemId.value); emit("changed"); }
+    catch (cause) { uni.showToast({ title: (cause as Error).message, icon: "none" }); }
+  }});
+}
 </script>
 
 <template>
@@ -152,20 +215,14 @@ async function archiveItem() {
       <view class="title-content">
         <text class="title">{{ item.title }}</text>
         <text class="category-name">{{ categoryInfo.name }}</text>
+        <text v-if="!item.is_owner" class="share-tip">来自 {{item.owner_name}} · {{item.can_edit?'可编辑':'仅查看'}}；仅所有者可归档、删除或授权。</text>
       </view>
+      <button v-if="item.can_edit" class="field-action" @click="editItem">编辑</button>
     </view>
 
-    <view v-if="item.images.length" class="card photos">
-      <view class="photo-head"><text class="section-title">相关图片</text><text class="photo-hint">点击缩略图查看大图</text></view>
-      <scroll-view scroll-x class="photo-scroll">
-        <view class="photo-row">
-          <view v-for="(image, index) in item.images" :key="image.id" class="photo-item">
-            <image class="photo" :src="fullImageUrl(image.url)" mode="aspectFill" @click="preview(index)" />
-            <view class="photo-footer"><text class="photo-name">{{ image.file_name }}</text><text class="download" @click.stop="downloadImage(image)">保存</text></view>
-          </view>
-        </view>
-      </scroll-view>
-    </view>
+    <view v-if="!item.deleted_at" class="card organization"><button class="field-action" :disabled="organizing" @click="organize({favorite:!item.favorite})">{{item.favorite?'★ 已收藏':'☆ 收藏'}}</button><picker aria-label="个人文件夹" :disabled="organizing||!!folderError" :range="['未分类',...folders.map(folder=>folder.name)]" :value="folders.findIndex(folder=>folder.id===item.folder_id)+1" @change="organize({folder_id:Number($event.detail.value)?folders[Number($event.detail.value)-1].id:null})"><view class="folder-select">{{folders.find(folder=>folder.id===item.folder_id)?.name||(item.folder_id?'文件夹未加载':'未分类')}} ▾</view></picker><text v-if="folderError" class="folder-error" @click="loadItem">文件夹读取失败，点击重试</text></view>
+    <view v-else class="trash-note">这份资料位于回收站。恢复后可继续编辑，永久删除会同时移除附件。</view>
+    <view v-if="item.images.length" class="card photos"><text class="section-title">附件 · {{item.images.length}}</text><view v-for="(image,index) in item.images" :key="image.id" class="attachment-row"><image v-if="isImage(image)" class="attachment-thumb" :src="fullImageUrl(image.url)" mode="aspectFill" @click="preview(index)" /><text v-else class="file-icon">{{image.content_type==='application/pdf'?'PDF':'TXT'}}</text><view class="attachment-info"><text>{{image.file_name}}</text><text class="photo-hint">{{fileSize(image.size)}}</text></view><button class="field-action" @click="preview(index)">预览</button><button class="field-action" @click="downloadImage(image)">下载</button></view></view>
 
     <view v-if="itemFields.some(field => item?.data[field.key])" class="card information">
       <view v-for="field in itemFields" :key="field.key" v-show="item.data[field.key]" class="info-row">
@@ -177,16 +234,19 @@ async function archiveItem() {
       </view>
     </view>
     <view v-if="item.custom_fields?.length" class="card information"><view v-for="field in item.custom_fields" :key="field.id" class="info-row"><text class="info-label">{{field.label}} <text v-if="field.kind==='hidden'">· 隐藏字段</text></text><view class="value-wrap"><text class="info-value">{{field.value||'未填写'}}</text><view class="field-actions"><button v-if="field.kind==='hidden'" class="field-action" @click="reveal">{{revealPassword?'隐藏':'显示'}}</button><button v-if="field.value" class="field-action" @click="copyField(`custom:${field.id}`,field.value,field.kind==='hidden')">复制</button></view></view></view></view>
+    <view v-if="item.is_owner&&!item.deleted_at" class="card"><text class="section-title">关联提醒 · {{relatedReminders.length}}</text><text v-if="remindersError" class="folder-error">{{remindersError}}</text><view v-for="reminder in relatedReminders" :key="reminder.id" class="info-row"><text class="info-label">{{reminder.event_date}} · {{reminder.completed_at?'已完成':reminder.paused?'已暂停':'待办'}}</text><button class="field-action" @click="uni.navigateTo({url:`/pages/reminders/reminders?item_id=${item.id}&edit=${reminder.id}`})">{{reminder.title}}</button></view><button class="archive-button" @click="uni.navigateTo({url:`/pages/reminders/reminders?item_id=${item.id}`})">管理与新增提醒</button></view>
     <view v-if="item.is_owner && family.length" class="card share-card">
       <text class="section-title">家庭共享</text>
       <text v-if="item.category === 'account'" class="share-tip">账号密码禁止日常共享，可加入紧急传承规则。</text>
       <template v-else>
-        <view class="share-controls"><picker :range="family" range-key="display_name" @change="selectedMember=family[Number($event.detail.value)].member_id"><view class="select">{{family.find(v=>v.member_id===selectedMember)?.display_name}}</view></picker><picker :range="['仅查看','可编辑']" @change="permission=Number($event.detail.value)===0?'view':'edit'"><view class="select">{{permission==='view'?'仅查看':'可编辑'}}</view></picker><button @click="share">授权</button></view>
-        <view v-for="shared in item.shared_with" :key="shared.target_id" class="shared-row"><text>{{shared.display_name}} · {{shared.permission==='view'?'仅查看':'可编辑'}}</text><text class="reveal" @click="api.unshare(itemId,shared.target_id).then(loadItem)">撤销</text></view>
+        <view class="share-controls"><picker aria-label="共享给谁" :range="family" range-key="display_name" @change="selectedMember=family[Number($event.detail.value)].member_id"><view class="select">{{family.find(v=>v.member_id===selectedMember)?.display_name}}</view></picker><picker aria-label="共享权限" :range="['仅查看','可编辑']" @change="permission=Number($event.detail.value)===0?'view':'edit'"><view class="select">{{permission==='view'?'仅查看':'可编辑'}}</view></picker><button @click="share">授权</button></view>
+        <view v-for="shared in item.shared_with" :key="shared.target_id" class="shared-row"><text>{{shared.display_name}} · {{shared.permission==='view'?'仅查看':'可编辑'}}</text><button class="field-action" @click="unshare(shared.target_id)">撤销</button></view>
       </template>
     </view>
     <view class="actions">
-      <button v-if="item.is_owner" class="archive-button" @click="uni.navigateTo({url:`/pages/edit/edit?copy=${item.id}`})">复制为新资料</button>
+      <button v-if="item.can_restore" class="primary-button" @click="restoreItem">恢复资料</button>
+      <button v-if="item.can_restore" class="delete-button" @click="purgeItem">永久删除</button>
+      <button v-if="item.is_owner && !item.deleted_at" class="archive-button" @click="uni.navigateTo({url:`/pages/edit/edit?copy=${item.id}`})">复制为新资料</button>
       <button v-if="item.can_edit" class="primary-button" @click="editItem">编辑资料</button>
       <button v-if="item.can_archive" class="archive-button" @click="archiveItem">{{ item.archived_at ? "取消归档" : "归档资料" }}</button>
       <button v-if="item.can_delete" class="delete-button" @click="deleteItem">删除</button>
@@ -205,15 +265,8 @@ async function archiveItem() {
 .category-name { color: #64748b; font-size: 12px; margin-top: 4px; }
 .photos, .information { margin-bottom: 12px; }
 .section-title { display: block; font-size: 14.5px; font-weight: 650; }
-.photo-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.photo-hint { color: #94a3b8; font-size: 10.5px; }
-.photo-scroll { width: 100%; height: 95px; white-space: nowrap; }
-.photo-row { display: inline-flex; height: 95px; gap: 8px; }
-.photo-item { width: 95px; height: 95px; flex-shrink: 0; }
-.photo { display: block; width: 95px; height: 70px; border-radius: 7px; background: #f1f5f9; }
-.photo-footer { height: 25px; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.photo-name { max-width: 62.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #64748b; font-size: 10px; }
-.download { color: #2563eb; font-size: 11px; }
+.organization { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }.folder-select { font-size: 13px; color: #53647c; padding: 8px; }.folder-error { font-size: 12px; color: #b91c1c; }.trash-note { color: #92400e; background: #fffbeb; border-radius: 8px; padding: 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.7; }
+.attachment-row { display: flex; align-items: center; gap: 9px; padding: 14px 0; border-bottom: 1px solid #edf0f5; }.attachment-thumb,.file-icon { width: 38px; height: 44px; border-radius: 6px; flex-shrink: 0; }.file-icon { background: #eef3ff; color: #3155b5; font-size: 11px; display: flex; align-items: center; justify-content: center; }.attachment-info { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; overflow-wrap: anywhere; gap: 4px; }.photo-hint { font-size: 11px; color: #64748b; }
 .info-row { padding: 11.5px 0; border-bottom: 1px solid #f1f5f9; }
 .info-row:last-child { border-bottom: 0; }
 .info-label { display: block; color: #64748b; font-size: 12px; margin-bottom: 5px; }

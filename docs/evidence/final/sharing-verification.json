@@ -1,0 +1,7 @@
+{
+  "item_status_after_revocation": 403,
+  "attachment_statuses_after_revocation": [
+    403,
+    403
+  ]
+}

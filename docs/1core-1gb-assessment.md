@@ -49,6 +49,10 @@ SECRET_APP_DATA_DIR=/srv/secret-box/data SECRET_APP_OCR_THREADS=1 \
 
 HTTPS 入口、系统服务、证书、备份和账户安全配置需要在确定部署环境后补齐。当前评估没有更改任何远端服务器，也没有开放公网端口。
 
+## 新增备份功能的资源边界
+
+信息管理后续增加了便携加密备份：采用逐附件处理，同一进程的备份生成/校验/导入互斥；单附件 10MB、容器 512MB、明文清单 4MB。该约束用于控制资源增长，尚未在 1GB Linux 目标机上实测新增备份流程的峰值。部署时还需给加密暂存、上传和导出容器预留磁盘空间；本节前面的旧测量值不作为新增备份功能的资源测量。
+
 ## 参考
 
 - [FastAPI 部署与内存说明](https://fastapi.tiangolo.com/deployment/concepts/)

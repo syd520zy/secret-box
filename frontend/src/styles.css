@@ -3,6 +3,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 button[disabled] { opacity: .55; }
 button { font-family: inherit; font-size: 14px; }
 * { box-sizing: border-box; }
+uni-button:focus-visible,uni-picker:focus-visible,[tabindex="0"]:focus-visible { outline:2px solid #3155b5;outline-offset:3px; }
+uni-input input,uni-textarea textarea { font-size:16px; }
+.card { overflow-wrap:anywhere; }
+.muted,.empty { color:#64748b; }
+@media(max-width:600px){uni-button{min-height:40px;}uni-textarea,uni-input{max-width:100%;}.page{padding-bottom:max(24px,env(safe-area-inset-bottom));}}
 .page { min-height: calc(100vh - 44px); padding: 24px 18px; max-width: 960px; margin: 0 auto; }
 .card { background: #fff; border-radius: 12px; padding: 15px; box-shadow: 0 4px 15px rgba(15, 23, 42, .05); }
 .primary-button { background: var(--accent); color: #fff; border-radius: 9px; font-size: 15px; }
@@ -14,3 +19,5 @@ button { font-family: inherit; font-size: 14px; }
 
 .form-page { max-width: 800px; }
 .login-page .login-card { max-width: 460px; margin: 0 auto; }
+
+.empty{color:#64748b;}

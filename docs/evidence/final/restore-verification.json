@@ -1,0 +1,48 @@
+{
+  "templates": [
+    {
+      "category": "insurance",
+      "field_count": 13,
+      "custom_fields": 0,
+      "match": true
+    },
+    {
+      "category": "account",
+      "field_count": 8,
+      "custom_fields": 0,
+      "match": true
+    },
+    {
+      "category": "document",
+      "field_count": 7,
+      "custom_fields": 0,
+      "match": true
+    },
+    {
+      "category": "anniversary",
+      "field_count": 5,
+      "custom_fields": 0,
+      "match": true
+    },
+    {
+      "category": "matter",
+      "field_count": 7,
+      "custom_fields": 0,
+      "match": true
+    },
+    {
+      "category": "note",
+      "field_count": 3,
+      "custom_fields": 1,
+      "match": true
+    },
+    {
+      "category": "card",
+      "field_count": 7,
+      "custom_fields": 0,
+      "match": true
+    }
+  ],
+  "attachment_matches": 2,
+  "reminders_match": true
+}

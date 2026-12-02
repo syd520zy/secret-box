@@ -20,3 +20,9 @@ test('network failures become readable Error objects for list and upload', async
     await assert.rejects(request, error => typeof error.message === 'string' && error.message.length > 0);
   }
 });
+
+test('expired upload sessions clear login and validation errors stay readable',async()=>{
+  const source=fs.readFileSync('src/api.ts','utf8');const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+  const cleared=[],routes=[];const context={exports:{},require:()=>({API_BASE:'http://test'}),uni:{getStorageSync:()=>'',removeStorageSync:key=>cleared.push(key),reLaunch:options=>routes.push(options.url),uploadFile:options=>options.success({statusCode:401,data:JSON.stringify({detail:'登录已过期'})}),request:options=>options.success({statusCode:422,data:{detail:[{msg:'invalid'}]}})}};
+  vm.runInNewContext(compiled,context);await assert.rejects(()=>context.exports.api.uploadImage(1,'demo'),error=>error.message==='登录已过期');assert.deepEqual(cleared,['token','user']);assert.deepEqual(routes,['/pages/login/login']);await assert.rejects(()=>context.exports.api.create({}),error=>error.message.includes('填写内容无效'));
+});

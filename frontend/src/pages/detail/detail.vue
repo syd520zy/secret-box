@@ -4,13 +4,19 @@ import { onLoad, onShow } from "@dcloudio/uni-app";
 import ItemDetail from "../../components/ItemDetail.vue";
 const itemId = ref(0);
 const revision = ref(0);
-onLoad(query => { itemId.value = Number(query?.id || 0); });
+const deleted = ref(false);
+const returnState = ref("");
+onLoad(query => { itemId.value = Number(query?.id || 0); deleted.value = query?.deleted === "1"; returnState.value = String(query?.returnState || ""); });
 onShow(() => revision.value++);
-function changed() { uni.redirectTo({ url: "/pages/home/home" }); }
+function changed() {
+  if (returnState.value && getCurrentPages().length > 1) uni.navigateBack({ fail: () => uni.redirectTo({url:`/pages/storage/storage?state=${returnState.value}`}) });
+  else if (returnState.value) uni.redirectTo({url:`/pages/storage/storage?state=${returnState.value}`});
+  else uni.redirectTo({ url: "/pages/home/home" });
+}
 </script>
 
 <template>
-  <view class="page detail-container"><ItemDetail v-if="itemId" :key="revision" :item-id="itemId" @changed="changed" /></view>
+  <view class="page detail-container"><ItemDetail v-if="itemId" :key="revision" :item-id="itemId" :deleted="deleted" @changed="changed" /></view>
 </template>
 
 <style scoped>
