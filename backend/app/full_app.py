@@ -113,6 +113,8 @@ def initialize() -> None:
     cipher()
     with db() as connection:
         connection.executescript(SCHEMA)
+        # Older versions allowed a shared item to be changed into a login.
+        connection.execute("DELETE FROM item_shares WHERE item_id IN (SELECT id FROM vault_items WHERE category='account')")
         if "size" not in {column["name"] for column in connection.execute("PRAGMA table_info(vault_images)")}:
             connection.execute("ALTER TABLE vault_images ADD COLUMN size INTEGER NOT NULL DEFAULT 0")
         if connection.execute("SELECT 1 FROM app_users LIMIT 1").fetchone() is None:
@@ -197,8 +199,8 @@ def serialize_item(row, user_id: int, reveal: bool = False, related: dict | None
     result["data"] = data
     result["custom_fields"] = custom_fields
     result["images"] = images
-    result["shared_with"] = shares
     result["is_owner"] = row["owner_id"] == user_id
+    result["shared_with"] = shares if result["is_owner"] else []
     if 'owner_name' not in result:
         with db() as connection:
             owner = connection.execute('SELECT display_name FROM app_users WHERE id=?',(row['owner_id'],)).fetchone()
@@ -486,6 +488,9 @@ def update_item(item_id: int, payload: ItemPayload, user=Depends(current_user)):
     if not payload.title.strip(): raise HTTPException(422, "资料名称不能为空")
     data = payload_data(payload, decrypt_json(row["encrypted_data"]))
     with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if payload.category == "account" and connection.execute("SELECT 1 FROM item_shares WHERE item_id=?", (item_id,)).fetchone():
+            raise HTTPException(409, "请先撤销这份资料的全部日常共享，再改为账号密码")
         connection.execute("UPDATE vault_items SET category=?,title=?,encrypted_data=?,security_level=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (payload.category, payload.title.strip(), encrypt_json(data), max(payload.security_level, 3 if payload.category in {"account","document","card"} else 1), item_id))
     audit(user["id"], "update", "item", item_id)
     return serialize_item(access_row(item_id, user["id"]), user["id"])
@@ -835,9 +840,11 @@ def join_family(payload: JoinPayload):
 def share_item(item_id:int,payload:SharePayload,user=Depends(current_user)):
     row=access_row(item_id,user["id"],edit=True)
     if row["owner_id"]!=user["id"]: raise HTTPException(403,"仅所有者可分享")
-    if row["category"]=="account": raise HTTPException(400,"账号密码默认禁止日常共享，请使用紧急传承")
     if payload.permission not in {"view","edit"}: raise HTTPException(400,"权限无效")
     with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM vault_items WHERE id=? AND category='account'", (item_id,)).fetchone():
+            raise HTTPException(400,"账号密码默认禁止日常共享，请使用紧急传承")
         member=connection.execute("SELECT 1 FROM family_members WHERE owner_id=? AND member_id=?",(user["id"],payload.target_id)).fetchone()
         if not member: raise HTTPException(400,"请先添加为家庭成员")
         connection.execute("INSERT OR REPLACE INTO item_shares(item_id,owner_id,target_id,permission) VALUES(?,?,?,?)",(item_id,user["id"],payload.target_id,payload.permission))

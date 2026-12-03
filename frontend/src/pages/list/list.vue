@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImage } from "../../utils/attachments";
 import PageState from "../../components/PageState.vue";
 import { computed, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
@@ -54,15 +55,15 @@ function openItem(id: number) {
       <text class="empty-tip">点击右上角“新增”开始记录</text>
     </view>
     <view v-if="!loading&&!errorMessage&&items.length" class="items">
-      <view v-for="item in items" :key="item.id" class="item card" @click="openItem(item.id)">
-        <image v-if="item.images.length" class="thumbnail" :src="fullImageUrl(item.images[0].url)" mode="aspectFill" />
+      <button v-for="item in items" :key="item.id" class="item card" @click="openItem(item.id)">
+        <image v-if="item.images.length && isImage(item.images[0])" class="thumbnail" :src="fullImageUrl(item.images[0].url)" mode="aspectFill" />
         <view v-else class="placeholder" :style="{ backgroundColor: categoryInfo.color }">{{ categoryInfo.icon }}</view>
         <view class="item-content">
           <text class="item-title">{{ item.title }}</text>
           <text class="item-time">更新于 {{ item.updated_at }}</text>
         </view>
         <text class="arrow">›</text>
-      </view>
+      </button>
     </view>
   </view>
 </template>
@@ -74,7 +75,7 @@ function openItem(id: number) {
 .count { color: #64748b; font-size: 12px; margin-top: 4px; }
 .add-button { margin: 0; background: #1d4ed8; color: #fff; border-radius: 8px; font-size: 13px; line-height: 36px; padding: 0 14px; }
 .items { display: flex; flex-direction: column; gap: 10px; }
-.item { display: flex; align-items: center; }
+.item { width: 100%; text-align: left; line-height: 1.5; display: flex; align-items: center; }
 .thumbnail, .placeholder { width: 50px; height: 50px; border-radius: 9px; flex-shrink: 0; }
 .placeholder { display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; }
 .item-content { flex: 1; display: flex; flex-direction: column; margin-left: 12px; min-width: 0; }
