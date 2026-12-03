@@ -23,9 +23,9 @@ from .database import DATA_DIR, DB_PATH, UPLOAD_DIR
 from .ocr import OCRBusy, recognize_document
 
 
-CATEGORIES = {"insurance", "account", "document", "anniversary", "matter", "note", "card"}
+CATEGORIES = {"insurance", "account", "document", "anniversary", "matter", "note", "card", "contract"}
 SENSITIVE_FIELDS = {"account": {"password", "two_factor"}, "document": {"document_number"}, "card": {"number", "cvv", "pin"}}
-SEARCH_FIELDS = {'insurance':('company','policy_holder','insured_person','policy_number'),'account':('platform','username'),'document':('document_type','holder_name'),'anniversary':('person',),'matter':('matter_type','owner'),'note':(),'card':('bank','holder_name')}
+SEARCH_FIELDS = {'insurance':('company','policy_holder','insured_person','policy_number'),'account':('platform','username'),'document':('document_type','holder_name'),'anniversary':('person',),'matter':('matter_type','owner'),'note':(),'card':('bank','holder_name'),'contract':('contract_type','number','party_a','party_b','subject')}
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 ATTACHMENT_TYPES = IMAGE_TYPES | {"application/pdf": ".pdf", "text/plain": ".txt"}
 MAX_IMAGE_SIZE = 10 * 1024 * 1024
@@ -691,12 +691,18 @@ def delete_image(item_id:int,image_id:int,user=Depends(current_user)):
 
 
 @app.post("/api/ocr/document")
-async def ocr_document(file:UploadFile=File(...),user=Depends(current_user)):
+async def ocr_document(file:UploadFile=File(...),category:str=Form(default='document'),user=Depends(current_user)):
+    if category not in CATEGORIES: raise HTTPException(422,'资料类型无效')
     if file.content_type not in IMAGE_TYPES: raise HTTPException(400,"仅支持图片")
     content=await file.read(MAX_IMAGE_SIZE+1)
     if len(content)>MAX_IMAGE_SIZE: raise HTTPException(400,"图片超过 10MB")
     try:
-        return await run_in_threadpool(recognize_document,content)
+        result = await run_in_threadpool(recognize_document,content)
+        from .extraction import parse_fields
+        fields, warnings = parse_fields('\n'.join(result['texts']), category)
+        result['fields'] = (result['fields'] if category == 'document' else {}) | fields
+        result['warnings'] = warnings
+        return result
     except OCRBusy as error:
         raise HTTPException(429, str(error)) from error
     except Exception as error:
@@ -936,3 +942,5 @@ def export_data(user=Depends(current_user)):
 
 from .backups import router as backup_router
 app.include_router(backup_router)
+from .intake import router as intake_router
+app.include_router(intake_router)

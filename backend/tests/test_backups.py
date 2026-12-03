@@ -10,6 +10,29 @@ from test_full_api import create_app, login
 PASSPHRASE='backup-test-password'
 
 
+def test_contract_and_insurance_history_round_trip_with_files(tmp_path,monkeypatch):
+    app,_=create_app(tmp_path,monkeypatch)
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
+            owner=await login(client)
+            for category,data in [('contract',{'party_a':'测试甲方','end_date':'2030-01-01','terms':'提前30日书面通知'}),('insurance',{'payment_history':'2024年保费：100元\n2025年保费：120元'})]:
+                item=(await client.post('/api/items',headers=owner,json={'category':category,'title':'新增类型验收','data':data})).json()
+                assert item['data'] == data
+                content=b'%PDF-1.4\nSYNTHETIC CONTRACT'
+                assert (await client.post(f"/api/items/{item['id']}/images",headers=owner,files={'file':('sample.pdf',content,'application/pdf')})).status_code==201
+            package=await client.post('/api/backups/export',headers=owner,json={'password':'owner123','passphrase':PASSPHRASE})
+            preview=await client.post('/api/backups/preview',headers=owner,data={'passphrase':PASSPHRASE},files={'file':('roundtrip.axb',package.content)})
+            response=await client.post('/api/backups/import',headers=owner,json={'token':preview.json()['token'],'mode':'copy'})
+            assert response.status_code==200,response.text
+            rows=(await client.get('/api/items',headers=owner)).json()
+            assert len(rows)==4
+            contract=next(row for row in rows if row['category']=='contract')
+            assert contract['data']['party_a']=='测试甲方'
+            assert (await client.get(contract['images'][0]['url'],headers=owner)).content==content
+            assert any('2025' in row['data'].get('payment_history','') for row in rows)
+    anyio.run(scenario)
+
+
 async def export_fixture(client, owner):
     folder=(await client.post('/api/folders',headers=owner,json={'name':'家庭合同'})).json()['id']
     item=(await client.post('/api/items',headers=owner,json={'category':'account','title':'备份账号','data':{'password':'real-fixture-secret','username':'demo'},'custom_fields':[{'id':'hidden','label':'恢复码','kind':'hidden','value':'custom-secret'}]})).json()['id']

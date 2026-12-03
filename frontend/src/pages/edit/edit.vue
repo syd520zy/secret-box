@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { onBackPress, onLoad, onHide } from "@dcloudio/uni-app";
-import { api, fullImageUrl, type CustomField, type Folder, type ImageInfo } from "../../api";
-import { categories, fields, type Category } from "../../config";
+import { api, fullImageUrl, type CustomField, type ImageInfo } from "../../api";
+import { categories, fields, documentTypes, type Category } from "../../config";
 import { fieldId, generatePassword, isSensitive, passwordGroups, safeWebsite } from "../../utils/credentials";
 import { fileSize, isImage } from "../../utils/attachments";
 import PasswordPrompt from "../../components/PasswordPrompt.vue";
@@ -16,13 +16,13 @@ const data = reactive<Record<string, string>>({});
 const savedImages = ref<ImageInfo[]>([]);
 const pendingImages = ref<string[]>([]);
 const fileStates = reactive<Record<string, { name: string; size: number; image: boolean; progress: number; error: string; uploading: boolean }>>({});
-const folders = ref<Folder[]>([]);
-const selectedFolder = ref<number | null>(null);
-let originalFolder: number | null = null;
 const removedImages = ref<ImageInfo[]>([]);
 const saveError = ref("");
 const saving = ref(false);
 const recognizing = ref(false);
+const ocrNotice = ref("");
+const ocrConflicts = ref<Array<{key:string;value:string}>>([]);
+let recognitionVersion = 0;
 const addReminder = ref(false);
 const reminderDate = ref("");
 const reminderDays = ref(7);
@@ -52,6 +52,7 @@ let revealedData: Record<string, string> = {};
 let revealedCustom: Record<string, string> = {};
 onHide(hideSensitive);
 function hideSensitive() {
+  recognitionVersion++;
   verificationVersion++;
   for (const [key, value] of Object.entries(revealedData)) if (data[key] === value) data[key] = "••••••••";
   for (const field of customFields.value) if (field.kind === "hidden" && revealedCustom[field.id] === field.value) field.value = "••••••••";
@@ -67,8 +68,6 @@ async function loadForm() {
   formReady.value = false;
   loadError.value = "";
   try {
-  folders.value = await api.folders();
-  if (query?.folder) selectedFolder.value = Number(query.folder);
   if (query?.category && query.category in categories) category.value = query.category as Category;
   if (category.value === "anniversary") {
     addReminder.value = true;
@@ -87,8 +86,6 @@ async function loadForm() {
     Object.assign(data, item.data);
     savedImages.value = query.copy ? [] : item.images;
     customFields.value = item.custom_fields || [];
-    selectedFolder.value = query.copy ? null : (item.folder_id || null);
-    originalFolder = selectedFolder.value;
     linkedReminderCount.value = query.copy ? 0 : (await api.reminders()).filter(entry => entry.item_id === item.id).length;
     addReminder.value = false;
   }
@@ -102,7 +99,7 @@ watch(() => data.date, (value) => {
   if (category.value === "anniversary") reminderDate.value = value || "";
 });
 
-watch([title, data, customFields, selectedFolder, pendingImages, removedImages, addReminder, reminderDate, reminderDays, reminderRepeat], () => {
+watch([title, data, customFields, pendingImages, removedImages, addReminder, reminderDate, reminderDays, reminderRepeat], () => {
   if (formReady.value) dirty.value = true;
 }, { deep: true });
 
@@ -138,8 +135,13 @@ async function acceptFiles(result: { tempFilePaths: string[]; tempFiles: any[] }
     fileStates[path] = { name, size: file.size || 0, image: imagesOnly || /\.(png|jpe?g|webp)$/i.test(name), progress: 0, error: "", uploading: false };
     pendingImages.value.push(path); accepted.push(path);
   }
-  const image = accepted.find(path => fileStates[path].image);
-  if (category.value === "document" && image) await recognizeImage(image);
+  if (['document','card','insurance','contract'].includes(category.value)) {
+    const version=recognitionVersion;
+    for (const path of accepted) {
+      if(version!==recognitionVersion)break;
+      if(fileStates[path].image || /\.pdf$/i.test(fileStates[path].name))await recognizeImage(path);
+    }
+  }
 }
 
 async function uploadPendingFile(path: string) {
@@ -164,10 +166,18 @@ async function retryFile(path: string) {
 }
 
 async function recognizeImage(filePath: string) {
+  const version = recognitionVersion;
+  const kind = category.value;
   recognizing.value = true;
   uni.showLoading({ title: "正在识别证件" });
   try {
-    const result = await api.recognizeDocument(filePath);
+    const pdf = fileStates[filePath] && !fileStates[filePath].image;
+    const result = pdf ? await api.analyzePath(filePath,kind).then(value => {
+      if(value.records.length!==1) throw new Error('文件中包含多条资料，请使用“粘贴与文件录入”逐条确认');
+      return {fields:value.records[0].data,warnings:value.warnings};
+    }) : await api.recognizeDocument(filePath,kind);
+    if(version!==recognitionVersion || kind!==category.value)return;
+    ocrNotice.value = '已提取空白字段，请保存前核对。'+((result as any).warnings||[]).join('；');
     uni.hideLoading();
     const entries = Object.entries(result.fields);
     if (!entries.length) {
@@ -179,6 +189,8 @@ async function recognizeImage(filePath: string) {
       if (!data[key]) {
         data[key] = value;
         filled += 1;
+      } else if(data[key]!==value && !ocrConflicts.value.some(entry=>entry.key===key&&entry.value===value)) {
+        ocrConflicts.value.push({key,value});
       }
     }
     if (!title.value && result.fields.holder_name) {
@@ -200,7 +212,7 @@ async function removeSavedImage(image: ImageInfo) {
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || recognizing.value) return;
   if (copySourceId.value && (Object.values(data).includes("••••••••") || customFields.value.some(field => field.value === "••••••••"))) {
     showVerification.value = true; verificationError.value = "请验证后复制隐藏内容"; return;
   }
@@ -236,10 +248,7 @@ async function save() {
     }
     itemId.value = item.id;
     itemSaved = true;
-    if (selectedFolder.value !== originalFolder) {
-      await api.preferences(item.id, { folder_id: selectedFolder.value });
-      originalFolder = selectedFolder.value;
-    }
+
     while (removedImages.value.length) {
       await api.removeImage(item.id, removedImages.value[0].id);
       removedImages.value.shift();
@@ -323,6 +332,9 @@ async function verify(password: string) {
 }
 
 function changeCategory(index: number) {
+  if(recognizing.value)return uni.showToast({title:'识别中，请稍后切换类型',icon:'none'});
+  recognitionVersion++; ocrConflicts.value=[]; ocrNotice.value='';
+
   const next = Object.keys(categories)[index] as Category;
   if (next === category.value) return;
   const apply = () => {
@@ -342,7 +354,6 @@ function changeCategory(index: number) {
     <template v-else>
     <view v-if="copySourceId" class="save-error">正在复制新资料。附件、提醒和共享授权不会复制，隐藏内容需要验证后才能保存。</view>
     <picker aria-label="资料类型" :range="Object.values(categories).map(value=>value.name)" :value="Object.keys(categories).indexOf(category)" @change="changeCategory(Number($event.detail.value))"><view class="type-selector">资料类型：{{categories[category].name}} ▾</view></picker>
-    <picker aria-label="文件夹" :range="['未分类',...folders.map(folder=>folder.name)]" :value="folders.findIndex(folder=>folder.id===selectedFolder)+1" @change="selectedFolder=Number($event.detail.value)?folders[Number($event.detail.value)-1].id:null"><view class="type-selector">文件夹：{{folders.find(folder=>folder.id===selectedFolder)?.name||'未分类'}} ▾</view></picker>
     <view v-if="saveError" class="save-error" role="alert">{{ saveError }}</view>
     <view class="card form-card">
       <view class="field">
@@ -352,8 +363,9 @@ function changeCategory(index: number) {
       </view>
       <view v-for="field in displayedFields" :key="field.key" class="field">
         <text class="label">{{ field.label }}</text>
-        <textarea v-if="field.type === 'textarea'" v-model="data[field.key]" :aria-label="field.label" class="textarea" :maxlength="50000" :placeholder="field.placeholder" />
-        <picker v-else-if="field.type === 'date'" mode="date" :aria-label="field.label" :value="data[field.key]" @change="data[field.key] = String($event.detail.value)"><view class="input date-input">{{ data[field.key] || field.placeholder }}</view></picker>
+        <picker aria-label="证件类型" v-if="category==='document'&&field.key==='document_type'" :range="documentTypes" @change="data.document_type=documentTypes[Number($event.detail.value)]"><view class="input">{{data.document_type||'选择证件类型'}}</view></picker>
+        <textarea v-else-if="field.type === 'textarea'" v-model="data[field.key]" :aria-label="field.label" class="textarea" :maxlength="50000" :placeholder="field.placeholder" />
+        <picker v-else-if="field.type === 'date'" mode="date" fields="day" :aria-label="field.label" :value="data[field.key]" @change="data[field.key] = String($event.detail.value)"><view class="input date-input">{{ data[field.key] || field.placeholder }}</view></picker>
         <input v-else v-model="data[field.key]" class="input" :aria-label="field.label" :password="(field.type === 'password' || isSensitive(category, field.key)) && !revealPasswords" :type="field.type === 'number' ? 'number' : 'text'" :placeholder="field.placeholder" />
         <text v-if="fieldErrors[field.key]" class="field-error">{{ fieldErrors[field.key] }}</text>
         <text v-if="isSensitive(category, field.key) && data[field.key] === '••••••••'" class="image-hint">保持不变即可保留原内容，输入新值以替换。</text>
@@ -364,27 +376,28 @@ function changeCategory(index: number) {
       <view v-if="showGenerator" class="generator"><text>长度（8～128）</text><input v-model="passwordLength" type="number" class="input" /><view class="generator-groups"><button v-for="(chars,key) in passwordGroups" :key="key" :class="{chosen:enabledGroups.includes(key)}" @click="toggleGroup(key)">{{ {upper:'大写',lower:'小写',digits:'数字',symbols:'符号'}[key] }}</button></view><button @click="fillPassword">重新生成并填入</button></view>
     </view>
 
-    <view class="card custom-card"><view class="section-head"><text class="section-title">自定义字段</text><text class="image-hint">补充模板之外的信息，隐藏内容仅在验证后显示。</text></view><view v-for="(field,index) in customFields" :key="field.id" class="custom-field"><input v-model="field.label" class="input" maxlength="80" aria-label="字段名称" placeholder="字段名称" /><picker aria-label="自定义字段类型" :range="['文本','隐藏文本','日期']" :value="['text','hidden','date'].indexOf(field.kind)" @change="changeKind(field, Number($event.detail.value))"><view class="custom-type">{{ {text:'文本',hidden:'隐藏文本',date:'日期'}[field.kind] }} ▾</view></picker><picker v-if="field.kind==='date'" mode="date" :value="field.value" @change="field.value=String($event.detail.value)"><view class="input date-input">{{field.value||'选择日期'}}</view></picker><input v-else v-model="field.value" maxlength="10000" class="input" aria-label="字段内容" :password="field.kind==='hidden'&&!revealPasswords" placeholder="字段内容" /><view class="custom-actions"><button :disabled="index===0" @click="moveField(index,-1)">上移</button><button :disabled="index===customFields.length-1" @click="moveField(index,1)">下移</button><button class="danger" @click="customFields.splice(index,1)">移除</button></view></view><text v-if="fieldErrors.custom" class="field-error">{{fieldErrors.custom}}</text><button class="text-button" :disabled="customFields.length>=50" @click="addField">＋ 添加字段</button></view>
+    <view class="card custom-card"><view class="section-head"><text class="section-title">自定义字段</text><text class="image-hint">补充模板之外的信息，隐藏内容仅在验证后显示。</text></view><view v-for="(field,index) in customFields" :key="field.id" class="custom-field"><input v-model="field.label" class="input" maxlength="80" aria-label="字段名称" placeholder="字段名称" /><picker aria-label="自定义字段类型" :range="['文本','隐藏文本','日期']" :value="['text','hidden','date'].indexOf(field.kind)" @change="changeKind(field, Number($event.detail.value))"><view class="custom-type">{{ {text:'文本',hidden:'隐藏文本',date:'日期'}[field.kind] }} ▾</view></picker><picker v-if="field.kind==='date'" mode="date" fields="day" :value="field.value" @change="field.value=String($event.detail.value)"><view class="input date-input">{{field.value||'选择日期'}}</view></picker><input v-else v-model="field.value" maxlength="10000" class="input" aria-label="字段内容" :password="field.kind==='hidden'&&!revealPasswords" placeholder="字段内容" /><view class="custom-actions"><button :disabled="index===0" @click="moveField(index,-1)">上移</button><button :disabled="index===customFields.length-1" @click="moveField(index,1)">下移</button><button class="danger" @click="customFields.splice(index,1)">移除</button></view></view><text v-if="fieldErrors.custom" class="field-error">{{fieldErrors.custom}}</text><button class="text-button" :disabled="customFields.length>=50" @click="addField">＋ 添加字段</button></view>
 
     <view class="card image-card">
       <view class="section-head"><text class="section-title">附件</text><text class="image-hint">图片、PDF、UTF-8 TXT，最多 9 个，每个不超过 10MB</text></view>
       <view v-for="image in savedImages" :key="image.id" class="attachment-row"><image v-if="isImage(image)" class="attachment-thumb" :src="fullImageUrl(image.url)" mode="aspectFill" /><text v-else class="file-icon">{{image.content_type==='application/pdf'?'PDF':'TXT'}}</text><view class="attachment-info"><text>{{image.file_name}}</text><text class="image-hint">{{fileSize(image.size)}} · 已保存</text></view><button :disabled="saving" class="file-action danger" @click="removeSavedImage(image)">移除</button></view>
       <view v-for="path in pendingImages" :key="path" class="attachment-row"><image v-if="fileStates[path]?.image" class="attachment-thumb" :src="path" mode="aspectFill" /><text v-else class="file-icon">文件</text><view class="attachment-info"><text>{{fileStates[path]?.name||path}}</text><text class="image-hint">{{fileSize(fileStates[path]?.size)}} · {{fileStates[path]?.uploading?`上传中 ${fileStates[path].progress}%`:fileStates[path]?.error?'上传失败':'待上传'}}</text><text v-if="fileStates[path]?.error" class="field-error">{{fileStates[path].error}}</text></view><button v-if="fileStates[path]?.error" :disabled="saving" class="file-action" @click="retryFile(path)">重试</button><button :disabled="saving" class="file-action danger" @click="pendingImages=pendingImages.filter(value=>value!==path);delete fileStates[path]">移除</button></view>
       <button v-if="savedImages.length+pendingImages.length<9" :disabled="saving||recognizing" class="text-button" @click="chooseAttachments">＋ 添加附件</button>
-      <view v-if="category==='document'" class="ocr-tip">{{recognizing?'正在识别图片中的证件信息…':'证件图片会自动识别，只回填空白字段。识别失败也可以手动填写，请保存前核对。'}}</view>
+      <view v-if="['document','card','insurance','contract'].includes(category)" class="ocr-tip">{{recognizing?'正在识别附件中的信息…':'图片和 PDF 会尝试识别，只回填空白字段。多张图片依次处理，冲突内容可在下方选择。'}}</view>
     </view>
 
+    <view v-if="ocrNotice||ocrConflicts.length" class="card"><text role="status">{{ocrNotice}}</text><view v-for="(entry,index) in ocrConflicts" :key="entry.key+index" class="field"><text class="label">{{currentFields.find(field=>field.key===entry.key)?.label||entry.key}} 存在不同结果</text><text>{{isSensitive(category,entry.key)?'敏感内容已隐藏':entry.value}}</text><button class="text-button" @click="data[entry.key]=entry.value;ocrConflicts.splice(index,1)">采用此次结果</button><button class="text-button" @click="ocrConflicts.splice(index,1)">保留已有内容</button></view></view>
     <view v-if="editingExisting" class="card"><text class="section-title">关联提醒 · {{linkedReminderCount}}</text><text class="image-hint">每条提醒独立维护，修改资料不会改动已有提醒。</text><button class="text-button" @click="uni.navigateTo({url:`/pages/reminders/reminders?item_id=${itemId}`})">管理这份资料的提醒</button></view>
     <view v-else class="card reminder-card">
-      <view class="reminder-switch"><view><text class="section-title">同时设置提醒</text><text class="image-hint">续费、到期或纪念日前通知</text></view><switch :checked="addReminder" color="#2563eb" @change="addReminder = $event.detail.value" /></view>
+      <view class="reminder-switch"><view><text class="section-title">同时设置提醒</text><text class="image-hint">续费、到期或纪念日前通知</text></view><switch :checked="addReminder" color="#426b50" @change="addReminder = $event.detail.value" /></view>
       <view v-if="addReminder" class="reminder-fields">
         <view v-if="category === 'anniversary'" class="anniversary-reminder-tip">以纪念日日期 {{ data.date || "（请先选择日期）" }} 为首次提醒日期，默认每年重复</view>
-        <picker v-else mode="date" :value="reminderDate" @change="reminderDate = String($event.detail.value)"><view class="input date-input">{{ reminderDate || "选择提醒事项日期" }}</view></picker>
+        <picker v-else mode="date" fields="day" :value="reminderDate" @change="reminderDate = String($event.detail.value)"><view class="input date-input">{{ reminderDate || "选择提醒事项日期" }}</view></picker>
         <view class="advance-field"><text>提前</text><input v-model="reminderDays" type="number" class="input" /><text>天提醒</text></view>
         <picker :range="['不重复','每日','每周','每月','每年']" @change="reminderRepeat = ['none','daily','weekly','monthly','yearly'][Number($event.detail.value)]"><view class="input date-input">提醒周期：{{ {none:'不重复',daily:'每日',weekly:'每周',monthly:'每月',yearly:'每年'}[reminderRepeat] }}</view></picker>
       </view>
     </view>
-    <button class="primary-button save-button" :loading="saving" :disabled="saving" @click="save">保存资料</button>
+    <button class="primary-button save-button" :loading="saving" :disabled="saving||recognizing" @click="save">保存资料</button>
     </template>
     <PasswordPrompt v-if="showVerification" :error="verificationError" :busy="verifying" @confirm="verify" @cancel="showVerification=false" />
   </view>
@@ -392,28 +405,28 @@ function changeCategory(index: number) {
 
 <style scoped>
 .form-page { padding-bottom: 30px; }
-.type-selector { margin-bottom: 18px; padding: 14px 16px; border: 1px solid #dfe5ef; border-radius: 10px; background: white; font-size: 14px; color: #3155b5; overflow-wrap: anywhere; }
-.field-error { display: block; color: #b91c1c; font-size: 13px; margin-top: 8px; }.text-button { color: #3155b5; background: #eef3ff; margin: 12px 0 0; font-size: 14px; }
-.custom-card { margin-bottom: 20px; }.custom-field { padding: 16px 0; border-bottom: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 10px; }.custom-type { color: #53647c; font-size: 13px; }.custom-actions,.generator-groups { display: flex; gap: 8px; }.custom-actions button,.generator-groups button { margin: 0; font-size: 12px; padding: 0 12px; }.danger { color: #b91c1c; }.generator { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 10px; background: #f5f7fc; font-size: 13px; }.generator-groups .chosen { background: #dbe7ff; color: #2449a7; }
+.type-selector { margin-bottom: 18px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); font-size: 14px; color: var(--accent); overflow-wrap: anywhere; }
+.field-error { display: block; color: #b91c1c; font-size: 13px; margin-top: 8px; }.text-button { color: var(--accent); background: var(--accent-soft); margin: 12px 0 0; font-size: 14px; }
+.custom-card { margin-bottom: 20px; }.custom-field { padding: 16px 0; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }.custom-type { color: var(--muted); font-size: 13px; }.custom-actions,.generator-groups { display: flex; gap: 8px; }.custom-actions button,.generator-groups button { margin: 0; font-size: 12px; padding: 0 12px; }.danger { color: #b91c1c; }.generator { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 14px; background: var(--background); font-size: 13px; }.generator-groups .chosen { background: var(--accent-soft); color: var(--accent); }
 .save-error { margin-bottom: 12px; padding: 12px; color: #92400e; background: #fffbeb; border-radius: 7px; }
 .form-card, .image-card, .reminder-card { margin-bottom: 12px; }
 .field { margin-bottom: 15px; }
 .field:last-child { margin-bottom: 0; }
 .label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 7px; }
 .required { color: #dc2626; }
-.input { height: 42px; padding: 0 12px; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 7px; font-size: 14px; }
-.date-input { line-height: 42px; color: #475569; }
-.textarea { width: 100%; min-height: 90px; padding: 10px 12px; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 7px; font-size: 14px; }
+.input { height: 42px; padding: 0 12px; border: 1px solid var(--border); background: var(--background); border-radius: 7px; font-size: 14px; }
+.date-input { line-height: 42px; color: var(--muted); }
+.textarea { width: 100%; min-height: 90px; padding: 10px 12px; border: 1px solid var(--border); background: var(--background); border-radius: 7px; font-size: 14px; }
 .section-head { display: flex; flex-direction: column; margin-bottom: 11px; }
 .section-title { font-size: 14.5px; font-weight: 650; }
-.image-hint { color: #64748b; font-size: 11px; margin-top: 3px; }
-.attachment-row { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid #edf0f5; }.attachment-thumb,.file-icon { width: 44px; height: 48px; border-radius: 7px; flex-shrink: 0; }.file-icon { background: #eef3ff; color: #3155b5; font-size: 12px; display: flex; justify-content: center; align-items: center; }.attachment-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }.file-action { margin: 0; padding: 0 7px; font-size: 12px; line-height: 32px; color: #3155b5; }.file-action.danger { color: #b91c1c; }
+.image-hint { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.attachment-row { display: flex; align-items: center; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border); }.attachment-thumb,.file-icon { width: 44px; height: 48px; border-radius: 7px; flex-shrink: 0; }.file-icon { background: var(--accent-soft); color: var(--accent); font-size: 12px; display: flex; justify-content: center; align-items: center; }.attachment-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }.file-action { margin: 0; padding: 0 7px; font-size: 12px; line-height: 32px; color: var(--accent); }.file-action.danger { color: #b91c1c; }
 .save-button { margin-top: 17px; }
-.ocr-tip { margin-top: 11px; padding: 9px 10px; color: #1e40af; background: #eff6ff; border-radius: 6px; font-size: 11.5px; line-height: 1.6; }
+.ocr-tip { margin-top: 11px; padding: 9px 10px; color: #1e40af; background: var(--accent-soft); border-radius: 6px; font-size: 11.5px; line-height: 1.6; }
 .reminder-switch { display: flex; justify-content: space-between; align-items: center; }
 .reminder-switch > view { display: flex; flex-direction: column; }
 .reminder-fields { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .anniversary-reminder-tip { padding: 9px 10px; border-radius: 6px; background: #fdf2f8; color: #9d174d; font-size: 12px; line-height: 1.5; }
-.advance-field { display: flex; align-items: center; gap: 7px; color: #475569; font-size: 12.5px; }
+.advance-field { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; }
 .advance-field .input { width: 75px; text-align: center; }
 </style>

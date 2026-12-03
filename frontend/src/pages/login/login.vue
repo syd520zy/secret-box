@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import { onLoad, onHide } from "@dcloudio/uni-app";
 import { api, getToken } from "../../api";
+import BrandMark from "../../components/BrandMark.vue";
 import PageState from "../../components/PageState.vue";
 const username = ref(""), password = ref(""), confirmation = ref(""), displayName = ref("");
 const checking = ref(true), loading = ref(false), needsSetup = ref(false), statusError = ref(""), error = ref(""), notice = ref("");
@@ -47,7 +48,7 @@ async function login() {
 </script>
 
 <template>
-  <view class="login-page"><view class="brand"><view class="logo">匣</view><text class="brand-title">安心匣</text><text class="brand-subtitle">把重要的信息，安心留在身边</text></view>
+  <view class="login-page"><view class="brand"><BrandMark /><text class="brand-title">安心匣</text><text class="brand-subtitle">把重要的信息，安心留在身边</text></view>
     <view class="login-card"><PageState :loading="checking" :error="statusError" @retry="loadStatus" />
       <template v-if="!checking&&!statusError"><text class="welcome">{{joining?'加入家庭':needsSetup?'创建你的安心匣':'欢迎回来'}}</text><text class="description">{{joining?'使用家人发来的一次性邀请码，创建自己的账户。':needsSetup?'设置首个账户，开始管理你的重要资料。':'使用已有账户继续。'}}</text>
         <text v-if="notice" role="status" class="notice">{{notice}}</text>
@@ -62,5 +63,5 @@ async function login() {
 </template>
 
 <style scoped>
-.join-link{margin-top:16px;font-size:13px;background:none;color:#3155b5}.login-page{min-height:100vh;padding:55px 22px 30px;background:linear-gradient(150deg,#eff6ff,#f8fafc 46%,#f0fdf4)}.brand{display:flex;flex-direction:column;align-items:center;margin-bottom:28px}.logo{width:54px;height:54px;border-radius:16px;background:#1d4ed8;color:#fff;display:flex;align-items:center;justify-content:center;font-size:25px;box-shadow:0 9px 20px #2563eb30}.brand-title{font-size:24px;font-weight:750;margin-top:13px}.brand-subtitle{font-size:12.5px;color:#64748b;margin-top:6px}.login-card{max-width:440px;margin:auto;background:#fff;padding:24px;border-radius:15px;box-shadow:0 10px 30px #0f172a14}.welcome{display:block;font-size:22px;font-weight:700}.description{display:block;font-size:13px;line-height:1.7;color:#64748b;margin:10px 0 24px}.field{margin-bottom:18px}.label{display:block;font-size:13px;margin-bottom:7px}.input{height:46px;background:#f8fafc;border:1px solid #d8e0ee;border-radius:8px;padding:0 12px;font-size:16px}.input:focus-within{border-color:#3155b5}.primary-button{margin-top:20px}.form-error,.notice{display:block;font-size:13px;line-height:1.7;margin:12px 0}.form-error{color:#b91c1c}.notice{color:#3155b5;background:#eff4ff;padding:12px;border-radius:8px}
+.join-link{margin-top:16px;font-size:13px;background:none;color:var(--accent)}.login-page{min-height:100vh;padding:55px 22px 30px;background:var(--background)}.brand{display:flex;flex-direction:column;align-items:center;margin-bottom:28px}.brand-title{font-size:24px;font-weight:750;margin-top:13px}.brand-subtitle{font-size:12.5px;color:var(--muted);margin-top:6px}.login-card{max-width:440px;margin:auto;background:var(--surface);padding:24px;border-radius:15px;box-shadow:0 10px 30px rgba(52, 62, 53, .08)}.welcome{display:block;font-size:22px;font-weight:700}.description{display:block;font-size:13px;line-height:1.7;color:var(--muted);margin:10px 0 24px}.field{margin-bottom:18px}.label{display:block;font-size:13px;margin-bottom:7px}.input{height:46px;background:var(--background);border:1px solid var(--border);border-radius: 14px;padding:0 12px;font-size:16px}.input:focus-within{border-color:var(--accent)}.primary-button{margin-top:20px}.form-error,.notice{display:block;font-size:13px;line-height:1.7;margin:12px 0}.form-error{color:#b91c1c}.notice{color:var(--accent);background:var(--accent-soft);padding:12px;border-radius: 14px}
 </style>

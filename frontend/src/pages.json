@@ -16,12 +16,13 @@
     { "path": "pages/family/family", "style": { "navigationBarTitleText": "家庭共享" } },
     { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "安全与设置" } },
     { "path": "pages/account/account", "style": { "navigationBarTitleText": "账户与密码" } },
-    { "path": "pages/backup/backup", "style": { "navigationBarTitleText": "备份与恢复" } }
+    { "path": "pages/backup/backup", "style": { "navigationBarTitleText": "备份与恢复" } },
+    { "path": "pages/intake/intake", "style": { "navigationBarTitleText": "粘贴与文件录入" } }
   ],
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "安心匣",
-    "navigationBarBackgroundColor": "#ffffff",
-    "backgroundColor": "#f5f6f8"
+    "navigationBarBackgroundColor": "#fffcf6",
+    "backgroundColor": "#f5f0e7"
   }
 }

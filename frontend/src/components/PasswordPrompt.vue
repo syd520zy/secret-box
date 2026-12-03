@@ -26,9 +26,9 @@ function trapFocus(event:KeyboardEvent){
 </template>
 
 <style scoped>
-.dialog-backdrop { position: fixed; inset: 0; z-index: 1001; display: flex; align-items: center; justify-content: center; padding: 20px; background: #15233a65; }
-.password-dialog { width: 400px; max-width: 100%; max-height: calc(100vh - 40px); overflow-y: auto; padding: 26px; background: white; border-radius: 16px; display: flex; flex-direction: column; gap: 18px; }
-.dialog-title { font-size: 19px; font-weight: 650; }.dialog-description { font-size: 13px; line-height: 1.7; color: #64748b; }
-.password-input { border: 1px solid #ccd6e8; border-radius: 8px; padding: 12px; height: 44px; font-size: 15px; }.dialog-error { color: #b91c1c; font-size: 13px; }
-.dialog-actions { display: flex; gap: 12px; }.dialog-actions button { flex: 1; margin: 0; font-size: 14px; border-radius: 8px; }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 1001; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(42, 53, 43, .4); }
+.password-dialog { width: 400px; max-width: 100%; max-height: calc(100vh - 40px); overflow-y: auto; padding: 26px; background: var(--surface); border-radius: 16px; display: flex; flex-direction: column; gap: 18px; }
+.dialog-title { font-size: 19px; font-weight: 650; }.dialog-description { font-size: 13px; line-height: 1.7; color: var(--muted); }
+.password-input { border: 1px solid var(--border); border-radius: 14px; padding: 12px; height: 44px; font-size: 15px; }.dialog-error { color: #b91c1c; font-size: 13px; }
+.dialog-actions { display: flex; gap: 12px; }.dialog-actions button { flex: 1; margin: 0; font-size: 14px; border-radius: 14px; }
 </style>

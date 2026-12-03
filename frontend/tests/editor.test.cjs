@@ -307,8 +307,8 @@ test('retry of a new linked reminder reuses its request and applies later change
   }finally{instance.stop();}
 });
 
-test('all seven real templates preserve every filled field through save',async()=>{
-  for(const category of ['insurance','account','document','anniversary','matter','note','card']){
+test('all eight real templates preserve every filled field through save',async()=>{
+  for(const category of ['insurance','account','document','anniversary','matter','note','contract','card']){
     let payload;const i=editor({create:async value=>{payload=value;return {id:9};}});
     try{await i.hooks.load({category});const p=i.page;p.title.value='模板验收';p.addReminder.value=false;p.expanded.value=true;
       for(const field of p.currentFields.value)p.data[field.key]=field.type==='date'?'2030-01-01':field.type==='number'?'123':field.key==='website'?'https://example.test':'模拟字段值';

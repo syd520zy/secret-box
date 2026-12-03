@@ -62,7 +62,7 @@ function openItem(id: number) {
           <text class="item-title">{{ item.title }}</text>
           <text class="item-time">更新于 {{ item.updated_at }}</text>
         </view>
-        <text class="arrow">›</text>
+
       </button>
     </view>
   </view>
@@ -72,16 +72,16 @@ function openItem(id: number) {
 .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; }
 .toolbar > view { display: flex; flex-direction: column; }
 .heading { font-size: 20px; font-weight: 700; }
-.count { color: #64748b; font-size: 12px; margin-top: 4px; }
-.add-button { margin: 0; background: #1d4ed8; color: #fff; border-radius: 8px; font-size: 13px; line-height: 36px; padding: 0 14px; }
+.count { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.add-button { margin: 0; background: var(--accent); color: #fff; border-radius: 14px; font-size: 13px; line-height: 36px; padding: 0 14px; }
 .items { display: flex; flex-direction: column; gap: 10px; }
 .item { width: 100%; text-align: left; line-height: 1.5; display: flex; align-items: center; }
-.thumbnail, .placeholder { width: 50px; height: 50px; border-radius: 9px; flex-shrink: 0; }
+.thumbnail, .placeholder { width: 50px; height: 50px; border-radius: 14px; flex-shrink: 0; }
 .placeholder { display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; }
 .item-content { flex: 1; display: flex; flex-direction: column; margin-left: 12px; min-width: 0; }
 .item-title { font-size: 15.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-time { color: #64748b; font-size: 11px; margin-top: 6px; }
-.arrow { color: #cbd5e1; font-size: 21px; }
+.item-time { color: var(--muted); font-size: 11px; margin-top: 6px; }
+.arrow { color: var(--muted); font-size: 21px; }
 .empty { display: flex; flex-direction: column; }
 .empty-tip { font-size: 12px; margin-top: 6px; }
 </style>

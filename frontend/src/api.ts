@@ -18,6 +18,32 @@ export interface Item {
 export interface Reminder { id: number; item_id?: number; title: string; event_date: string; advance_days: number; repeat_rule: string; enabled: number; completed_at?: string; days_left: number; due: boolean; item_title?: string; paused: boolean; item_state: "active" | "archived" | "trash" }
 export interface FamilyMember { id: number; member_id: number; username: string; display_name: string; relationship: string }
 export interface OcrResult { texts: string[]; fields: Record<string, string>; confidence: number }
+export interface DraftAttachment { name: string; content_type: string; base64: string }
+export interface IntakeDraft { category: Category; title: string; data: Record<string,string>; source: string; warnings: string[]; attachments: DraftAttachment[] }
+export interface IntakeResult { records: IntakeDraft[]; warnings: string[] }
+
+async function sendForm<T>(url:string,form:FormData):Promise<T> {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),240000);
+  try {
+    const response=await fetch(`${API_BASE}${url}`,{method:'POST',headers:{Authorization:`Bearer ${getToken()}`},body:form,signal:controller.signal});
+    const body=await response.json();
+    if(response.status===401){uni.removeStorageSync('token');uni.removeStorageSync('user');uni.reLaunch({url:'/pages/login/login'});}
+    if(!response.ok)throw new Error(errorMessage(body));
+    return body as T;
+  } finally {clearTimeout(timer);}
+}
+
+export function analyzeFile(file:File,text:string,category:string):Promise<IntakeResult> {
+  const form=new FormData();form.append('file',file,file.name);form.append('text',text);form.append('category',category);
+  return sendForm('/api/intake/analyze',form);
+}
+
+export function uploadDraftFile(id:number,file:DraftAttachment,requestId:string):Promise<ImageInfo> {
+  const bytes=Uint8Array.from(atob(file.base64),character=>character.charCodeAt(0));
+  const form=new FormData();form.append('file',new Blob([bytes],{type:file.content_type}),file.name);form.append('request_id',requestId);
+  return sendForm(`/api/items/${id}/images`,form);
+}
 export interface BackupPreview { token:string;expires_at:string;counts:{items:number;attachments:number;folders:number;reminders:number};duplicates:number;items:Array<{title:string;category:Category;duplicate:boolean;attachments:number;state:string}>;warnings:string[] }
 export interface BackupResult { imported:number;skipped:number;reminders:number;replayed?:boolean }
 
@@ -71,6 +97,8 @@ function upload<T>(url: string, filePath: string, timeout = 15000, requestId?: s
 }
 
 export const api = {
+  analyzeText(text:string,category='auto') { return request<IntakeResult>({url:'/api/intake/analyze',method:'POST',data:{text,category},header:{'Content-Type':'application/x-www-form-urlencoded'},timeout:240000}); },
+  analyzePath(path:string,category='auto') { return upload<IntakeResult>('/api/intake/analyze',path,240000,undefined,undefined,{category}); },
   exportBackup(password:string,passphrase:string){return request<ArrayBuffer>({url:'/api/backups/export',method:'POST',data:{password,passphrase},responseType:'arraybuffer',timeout:120000});},
   previewBackup(path:string,passphrase:string,onProgress?:(progress:number)=>void){return upload<BackupPreview>('/api/backups/preview',path,120000,undefined,onProgress,{passphrase});},
   importBackup(token:string,mode:'skip'|'copy'){return request<BackupResult>({url:'/api/backups/import',method:'POST',data:{token,mode},timeout:120000});},
@@ -100,7 +128,7 @@ export const api = {
   purge(id: number) { return request<{ ok: boolean }>({ url: `/api/items/${id}/permanent`, method: "DELETE" }); },
   clearTrash() { return request<BatchResult>({ url: "/api/trash/clear", method: "POST" }); },
   removeImage(itemId: number, imageId: number) { return request<void>({ url: `/api/items/${itemId}/images/${imageId}`, method: "DELETE" }); },
-  recognizeDocument(path: string) { return upload<OcrResult>("/api/ocr/document", path, 120000); },
+  recognizeDocument(path: string, category='document') { return upload<OcrResult>("/api/ocr/document", path, 120000,undefined,undefined,{category}); },
   reminders() { return request<Reminder[]>({ url: "/api/reminders", method: "GET" }); },
   saveReminder(data: any, id?: number) { return request<{ id?: number; ok?: boolean; replayed?: boolean }>({ url: id ? `/api/reminders/${id}` : "/api/reminders", method: id ? "PUT" : "POST", data }); },
   completeReminder(id: number) { return request({ url: `/api/reminders/${id}/complete`, method: "POST" }); },

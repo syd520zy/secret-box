@@ -1,7 +1,7 @@
 // uni-app H5 renders custom elements; add the native keyboard semantics they lack.
 export function installAccessibility(){
   if(typeof document==='undefined')return;
-  const controls='uni-button,uni-picker,.uni-modal__btn,.uni-actionsheet__cell';
+  const controls='uni-button,uni-picker,.uni-modal__btn,.uni-actionsheet__cell,.uni-page-head-hd,.uni-picker-action,.uni-picker-select .uni-picker-item';
   let previousFocus:HTMLElement|null=null;
   document.addEventListener('focusin',event=>{const target=event.target as HTMLElement;if(!target.closest('[role=dialog]'))previousFocus=target;});
   const keepInputVisible=()=>{
@@ -18,7 +18,8 @@ export function installAccessibility(){
     if(root instanceof HTMLElement&&root.matches(selector))elements.unshift(root);
     elements.filter(element=>element.matches(controls)).forEach(element=>{
       element.setAttribute('role','button');element.tabIndex=element.hasAttribute('disabled')?-1:0;element.setAttribute('aria-disabled',String(element.hasAttribute('disabled')));
-      if(element.tagName==='UNI-PICKER'&&!element.hasAttribute('aria-label'))element.setAttribute('aria-label',element.firstElementChild?.textContent?.trim()||'选择');
+      if(element.matches('.uni-page-head-hd'))element.setAttribute('aria-label','返回');
+      if(element.tagName==='UNI-PICKER'&&!element.hasAttribute('aria-label'))element.setAttribute('aria-label',element.querySelector('.filter-select,.input,.select,.custom-type,.type-selector,.link')?.textContent?.trim()||'选择');
     });
     elements.filter(element=>element.matches('uni-input,uni-textarea')).forEach(element=>{
       const input=element.querySelector('input,textarea');

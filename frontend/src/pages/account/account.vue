@@ -33,5 +33,5 @@ async function save() {
 </template>
 
 <style scoped>
-.account-page{max-width:620px;margin:auto}.heading{display:block;font-size:23px;font-weight:700}.account-name{display:block;margin-top:10px;color:#64748b;font-size:13px}.description{display:block;font-size:13px;line-height:1.8;color:#64748b;margin:20px 0 24px}.field{font-size:13px;margin-bottom:20px}.field input{margin-top:8px;border:1px solid #d8e0ee;border-radius:8px;padding:0 12px;height:46px;font-size:15px}.error{display:block;color:#b91c1c;line-height:1.7;font-size:13px;margin-bottom:16px}
+.account-page{max-width:620px;margin:auto}.heading{display:block;font-size:23px;font-weight:700}.account-name{display:block;margin-top:10px;color:var(--muted);font-size:13px}.description{display:block;font-size:13px;line-height:1.8;color:var(--muted);margin:20px 0 24px}.field{font-size:13px;margin-bottom:20px}.field input{margin-top:8px;border:1px solid var(--border);border-radius: 14px;padding:0 12px;height:46px;font-size:15px}.error{display:block;color:#b91c1c;line-height:1.7;font-size:13px;margin-bottom:16px}
 </style>

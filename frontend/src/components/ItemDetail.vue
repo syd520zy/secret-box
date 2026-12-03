@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { onHide } from "@dcloudio/uni-app";
-import { api, fullImageUrl, type FamilyMember, type Folder, type Item, type Reminder } from "../api";
+import { api, fullImageUrl, type FamilyMember, type Item, type Reminder } from "../api";
 import { fileSize, isImage } from "../utils/attachments";
 import { categories, fields } from "../config";
 import { isSensitive, safeWebsite } from "../utils/credentials";
@@ -21,9 +21,7 @@ const pendingCopy = ref<string>();
 const family = ref<FamilyMember[]>([]);
 const selectedMember = ref(0);
 const permission = ref("view");
-const folders = ref<Folder[]>([]);
 const organizing = ref(false);
-const folderError = ref("");
 const relatedReminders = ref<Reminder[]>([]);
 const remindersError = ref("");
 const categoryInfo = computed(() => item.value ? categories[item.value.category] : null);
@@ -53,9 +51,6 @@ async function loadItem() {
     const loaded = await api.get(id, props.deleted);
     if (id !== itemId.value) return;
     item.value = loaded;
-    folderError.value = "";
-    try { folders.value = await api.folders(); }
-    catch (cause) { folderError.value = (cause as Error).message; }
     if (loaded.is_owner) {
       family.value = await api.family().catch(() => []);
       if (id !== itemId.value) return;
@@ -184,7 +179,7 @@ async function archiveItem() {
   catch (cause) { uni.showToast({ title: (cause as Error).message, icon: "none" }); }
 }
 
-async function organize(data: { favorite?: boolean; folder_id?: number | null }) {
+async function organize(data: { favorite?: boolean }) {
   if (organizing.value) return;
   organizing.value = true;
   try { item.value = await api.preferences(itemId.value, data); revealPassword.value = false; emit("organized"); }
@@ -220,7 +215,7 @@ function purgeItem() {
       <button v-if="item.can_edit" class="field-action" @click="editItem">编辑</button>
     </view>
 
-    <view v-if="!item.deleted_at" class="card organization"><button class="field-action" :disabled="organizing" @click="organize({favorite:!item.favorite})">{{item.favorite?'★ 已收藏':'☆ 收藏'}}</button><picker aria-label="个人文件夹" :disabled="organizing||!!folderError" :range="['未分类',...folders.map(folder=>folder.name)]" :value="folders.findIndex(folder=>folder.id===item.folder_id)+1" @change="organize({folder_id:Number($event.detail.value)?folders[Number($event.detail.value)-1].id:null})"><view class="folder-select">{{folders.find(folder=>folder.id===item.folder_id)?.name||(item.folder_id?'文件夹未加载':'未分类')}} ▾</view></picker><text v-if="folderError" class="folder-error" @click="loadItem">文件夹读取失败，点击重试</text></view>
+    <view v-if="!item.deleted_at" class="card organization"><button class="field-action" :disabled="organizing" @click="organize({favorite:!item.favorite})">{{item.favorite?'★ 已收藏':'☆ 收藏'}}</button></view>
     <view v-else class="trash-note">这份资料位于回收站。恢复后可继续编辑，永久删除会同时移除附件。</view>
     <view v-if="item.images.length" class="card photos"><text class="section-title">附件 · {{item.images.length}}</text><view v-for="(image,index) in item.images" :key="image.id" class="attachment-row"><image v-if="isImage(image)" class="attachment-thumb" :src="fullImageUrl(image.url)" mode="aspectFill" @click="preview(index)" /><text v-else class="file-icon">{{image.content_type==='application/pdf'?'PDF':'TXT'}}</text><view class="attachment-info"><text>{{image.file_name}}</text><text class="photo-hint">{{fileSize(image.size)}}</text></view><button class="field-action" @click="preview(index)">预览</button><button class="field-action" @click="downloadImage(image)">下载</button></view></view>
 
@@ -257,30 +252,30 @@ function purgeItem() {
 
 <style scoped>
 .detail-page { padding-bottom: 30px; }
-.field-actions { display: flex; gap: 5px; flex-shrink: 0; }.field-action { font-size: 12px; color: #3155b5; background: #eef3ff; padding: 0 8px; margin: 0; line-height: 30px; border-radius: 6px; }.field-action::after { border: 0; }
+.field-actions { display: flex; gap: 5px; flex-shrink: 0; }.field-action { font-size: 12px; color: var(--accent); background: var(--accent-soft); padding: 0 8px; margin: 0; line-height: 30px; border-radius: 6px; }.field-action::after { border: 0; }
 .title-card { display: flex; align-items: center; margin-bottom: 12px; }
 .category-icon { width: 43px; height: 43px; border-radius: 11px; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
 .title-content { display: flex; flex-direction: column; margin-left: 12px; }
 .title { font-size: 18px; font-weight: 700; }
-.category-name { color: #64748b; font-size: 12px; margin-top: 4px; }
+.category-name { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .photos, .information { margin-bottom: 12px; }
 .section-title { display: block; font-size: 14.5px; font-weight: 650; }
-.organization { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }.folder-select { font-size: 13px; color: #53647c; padding: 8px; }.folder-error { font-size: 12px; color: #b91c1c; }.trash-note { color: #92400e; background: #fffbeb; border-radius: 8px; padding: 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.7; }
-.attachment-row { display: flex; align-items: center; gap: 9px; padding: 14px 0; border-bottom: 1px solid #edf0f5; }.attachment-thumb,.file-icon { width: 38px; height: 44px; border-radius: 6px; flex-shrink: 0; }.file-icon { background: #eef3ff; color: #3155b5; font-size: 11px; display: flex; align-items: center; justify-content: center; }.attachment-info { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; overflow-wrap: anywhere; gap: 4px; }.photo-hint { font-size: 11px; color: #64748b; }
-.info-row { padding: 11.5px 0; border-bottom: 1px solid #f1f5f9; }
+.organization { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }.folder-error { font-size: 12px; color: #b91c1c; }.trash-note { color: #92400e; background: #fffbeb; border-radius: 14px; padding: 14px; margin-bottom: 16px; font-size: 13px; line-height: 1.7; }
+.attachment-row { display: flex; align-items: center; gap: 9px; padding: 14px 0; border-bottom: 1px solid var(--border); }.attachment-thumb,.file-icon { width: 38px; height: 44px; border-radius: 6px; flex-shrink: 0; }.file-icon { background: var(--accent-soft); color: var(--accent); font-size: 11px; display: flex; align-items: center; justify-content: center; }.attachment-info { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; overflow-wrap: anywhere; gap: 4px; }.photo-hint { font-size: 11px; color: var(--muted); }
+.info-row { padding: 11.5px 0; border-bottom: 1px solid var(--background); }
 .info-row:last-child { border-bottom: 0; }
-.info-label { display: block; color: #64748b; font-size: 12px; margin-bottom: 5px; }
+.info-label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
 .value-wrap { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
-.info-value { font-size: 14.5px; overflow-wrap: anywhere; }
-.reveal { color: #2563eb; flex-shrink: 0; font-size: 12.5px; }
+.info-value { white-space: pre-wrap; font-size: 14.5px; overflow-wrap: anywhere; }
+.reveal { color: var(--accent); flex-shrink: 0; font-size: 12.5px; }
 .actions { display: flex; flex-direction: column; gap: 10px; margin-top: 17px; }
 .actions button { width: 100%; }
 .share-card { margin-bottom: 12px; }
 .share-tip { display: block; color: #92400e; font-size: 11.5px; margin-top: 8px; }
 .share-controls { display: flex; gap: 5px; margin-top: 10px; }
-.select { height: 32px; line-height: 32px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 0 7px; font-size: 11px; }
+.select { height: 32px; line-height: 32px; border: 1px solid var(--border); border-radius: 6px; padding: 0 7px; font-size: 11px; }
 .share-controls button { margin: 0; line-height: 32px; font-size: 11px; }
 .shared-row { display: flex; justify-content: space-between; font-size: 11.5px; margin-top: 9px; }
-.archive-button { color: #475569; background: #fff; border-radius: 9px; font-size: 15px; }
-.delete-button { color: #dc2626; background: #fff; border-radius: 9px; font-size: 15px; }
+.archive-button { color: var(--muted); background: var(--surface); border-radius: 14px; font-size: 15px; }
+.delete-button { color: #dc2626; background: var(--surface); border-radius: 14px; font-size: 15px; }
 </style>

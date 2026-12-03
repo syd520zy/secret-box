@@ -6,7 +6,7 @@ onLaunch(() => undefined);
 
 <style>
 page {
-  background: #f5f6f8;
-  color: #1f2937;
+  background: var(--background);
+  color: var(--text);
 }
 </style>
