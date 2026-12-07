@@ -22,8 +22,9 @@ function editor(api) {
   const context = {
     exports: {},
     require(name) {
-      if (name === 'vue') return vue;
+      if (name === 'vue') return {...vue,onUnmounted:vue.onScopeDispose};
       if (name.endsWith('.vue')) return {};
+      if (name.endsWith('/utils/session')) return {onVaultLock:()=>()=>{},saveLockedDraft:async()=>{},takeLockedDraft:async()=>undefined};
       if (name.endsWith('/utils/credentials')) {
         const exports = {};
         const code = ts.transpileModule(fs.readFileSync('src/utils/credentials.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;

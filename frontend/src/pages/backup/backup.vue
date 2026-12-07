@@ -51,7 +51,7 @@ async function executeImport(){
 
 <template>
   <view class="page backup-page"><text class="heading">备份与恢复</text><text class="description">将你拥有的资料和真实附件保存为加密文件，在新的安心匣中恢复。</text>
-    <view v-if="error" role="alert" class="notice error">{{error}}</view><view v-if="message" role="status" class="notice">{{message}}</view><view v-if="busy" role="status" aria-live="polite" class="notice">{{action}}<text v-if="action.includes('校验')"> · 上传 {{progress}}%</text></view>
+    <view v-if="error" role="alert" class="notice error">{{error}}</view><view v-if="message" role="status" class="notice">{{message}}</view><view v-if="busy" role="status" aria-live="polite" class="notice">{{action}}<text v-if="action.includes('校验')"> · 设备校验 {{progress}}%</text></view>
     <view class="card"><text class="section-title">导出加密备份</text><text class="help">包含资料、隐藏字段、文件夹、收藏、提醒、图片/PDF/TXT 和归档/回收站状态。共享给你的资料、账户登录信息和共享授权不包含在内。</text>
       <view class="field"><text>当前账户密码</text><input v-model="password" password maxlength="128" :disabled="busy" aria-label="导出时验证账户密码" /></view>
       <view class="field"><text>设置备份口令</text><input v-model="passphrase" password maxlength="128" :disabled="busy" placeholder="12～128 位，请单独保管" aria-label="设置备份口令" /></view>
@@ -60,7 +60,7 @@ async function executeImport(){
     </view>
     <view class="card"><text class="section-title">从文件恢复</text><text class="help">选择 .axb 备份后输入备份口令。旧版 .json 可作为资料迁移源，不需要口令，也无法恢复缺失的附件。</text><button class="choose-file" :disabled="busy" @click="chooseFile">选择备份文件</button><text v-if="file" class="file-name">{{file.name}} · {{fileSize(file.size)}}</text>
       <view class="field"><text>备份口令</text><input v-model="importPassphrase" password maxlength="128" :disabled="busy" aria-label="导入备份口令" placeholder="旧版 JSON 可留空" @confirm="inspect" /></view><button :disabled="busy||!file" class="secondary-button" @click="inspect">校验并预览，不立即导入</button>
-      <view v-if="preview" class="preview"><text class="section-title">导入预览</text><view class="counts"><text>资料 {{preview.counts.items}}</text><text>附件 {{preview.counts.attachments}}</text><text>文件夹 {{preview.counts.folders}}</text><text>提醒 {{preview.counts.reminders}}</text></view><text v-for="warning in preview.warnings" :key="warning" class="help">{{warning}}</text><text class="help">预览有效期 30 分钟，最多显示前 50 条资料。</text>
+      <view v-if="preview" class="preview"><text class="section-title">导入预览</text><view class="counts"><text>资料 {{preview.counts.items}}</text><text>附件 {{preview.counts.attachments}}</text><text>文件夹 {{preview.counts.folders}}</text><text>提醒 {{preview.counts.reminders}}</text></view><text v-for="warning in preview.warnings" :key="warning" class="help">{{warning}}</text><text class="help">预览仅保留在当前设备 30 分钟，锁定后需重新选择文件，最多显示前 50 条资料。</text>
         <view class="modes"><button :class="{selected:mode==='skip'}" :disabled="busy" @click="mode='skip'">跳过重复 {{preview.duplicates}} 条</button><button :class="{selected:mode==='copy'}" :disabled="busy" @click="mode='copy'">全部作为新资料</button></view>
         <view v-for="(item,index) in preview.items" :key="index" class="preview-row"><text>{{item.title}}</text><text class="help">{{categories[item.category].name}} · {{item.attachments}} 个附件 · {{item.duplicate?'来源已存在':item.state==='trash'?'回收站':item.state==='archived'?'已归档':'新资料'}}</text></view>
         <button class="primary-button" :disabled="busy" @click="confirmImport">确认导入</button>

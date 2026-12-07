@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch, onUnmounted } from "vue";
 import { onBackPress, onLoad, onHide } from "@dcloudio/uni-app";
 import { api, fullImageUrl, type CustomField, type ImageInfo } from "../../api";
 import { categories, fields, documentTypes, type Category } from "../../config";
 import { fieldId, generatePassword, isSensitive, passwordGroups, safeWebsite } from "../../utils/credentials";
 import { fileSize, isImage } from "../../utils/attachments";
 import PasswordPrompt from "../../components/PasswordPrompt.vue";
+import {onVaultLock,saveLockedDraft,takeLockedDraft} from '../../utils/session';
 
 const itemId = ref<number>();
 const editingExisting = ref(false);
@@ -50,6 +51,12 @@ let allowBack = false;
 let verificationVersion = 0;
 let revealedData: Record<string, string> = {};
 let revealedCustom: Record<string, string> = {};
+const unregisterLock=onVaultLock(async()=>{
+  try{if(dirty.value){const files=[];for(const path of pendingImages.value){const blob=await (await fetch(path)).blob(),bytes=new Uint8Array(await blob.arrayBuffer());let base64='';for(let i=0;i<bytes.length;i+=8192)base64+=String.fromCharCode(...bytes.subarray(i,i+8192));files.push({state:fileStates[path],type:blob.type,base64:btoa(base64),requestId:uploadRequestIds.get(path)});bytes.fill(0);}
+    await saveLockedDraft({category:category.value,title:title.value,data:{...data},custom_fields:customFields.value,itemId:itemId.value,copySourceId:copySourceId.value,editingExisting:editingExisting.value,savedIds:savedImages.value.map(i=>i.id),removedIds:removedImages.value.map(i=>i.id),files,addReminder:addReminder.value,reminderDate:reminderDate.value,reminderDays:reminderDays.value,reminderRepeat:reminderRepeat.value,reminderId:reminderId.value,creationPayload,reminderCreationPayload});}}
+  finally{title.value='';for(const key of Object.keys(data))delete data[key];customFields.value=[];for(const path of pendingImages.value)if(path.startsWith('blob:'))URL.revokeObjectURL(path);pendingImages.value=[];savedImages.value=[];removedImages.value=[];for(const key of Object.keys(fileStates))delete fileStates[key];creationPayload=undefined;reminderCreationPayload=undefined;revealedData={};revealedCustom={};ocrConflicts.value=[];dirty.value=false;}
+});
+onUnmounted(unregisterLock);
 onHide(hideSensitive);
 function hideSensitive() {
   recognitionVersion++;
@@ -90,6 +97,9 @@ async function loadForm() {
     addReminder.value = false;
   }
   uni.setNavigationBarTitle({ title: itemId.value ? "编辑资料" : `新增${categories[category.value].name}` });
+  const draft=await takeLockedDraft();
+  if(draft){category.value=draft.category;title.value=draft.title;for(const key of Object.keys(data))delete data[key];Object.assign(data,draft.data);customFields.value=draft.custom_fields;itemId.value=draft.itemId;copySourceId.value=draft.copySourceId;editingExisting.value=draft.editingExisting;creationPayload=draft.creationPayload;reminderCreationPayload=draft.reminderCreationPayload;removedImages.value=savedImages.value.filter(i=>draft.removedIds.includes(i.id));savedImages.value=savedImages.value.filter(i=>draft.savedIds.includes(i.id));addReminder.value=draft.addReminder;reminderDate.value=draft.reminderDate;reminderDays.value=draft.reminderDays;reminderRepeat.value=draft.reminderRepeat;reminderId.value=draft.reminderId;
+   for(const file of draft.files){const bytes=Uint8Array.from(atob(file.base64),(c:string)=>c.charCodeAt(0)),path=URL.createObjectURL(new Blob([bytes],{type:file.type}));pendingImages.value.push(path);fileStates[path]={...file.state,uploading:false};if(file.requestId)uploadRequestIds.set(path,file.requestId);}dirty.value=true;}
   await nextTick();
   formReady.value = true;
   } catch (error) { loadError.value = (error as Error).message; }
@@ -149,7 +159,7 @@ async function uploadPendingFile(path: string) {
   state.uploading = true; state.error = ""; state.progress = 0;
   try {
     if (!uploadRequestIds.has(path)) uploadRequestIds.set(path, fieldId());
-    const image = await api.uploadImage(itemId.value!, path, uploadRequestIds.get(path), progress => state.progress = progress);
+    const image = await api.uploadImage(itemId.value!, path, uploadRequestIds.get(path), progress => state.progress = progress,state.name);
     savedImages.value.push(image);
     pendingImages.value = pendingImages.value.filter(value => value !== path);
     delete fileStates[path];

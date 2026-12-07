@@ -11,7 +11,7 @@ def test_invitation_is_single_use_and_sharing_removal_revokes_files(tmp_path, mo
             assert (await client.post('/api/family/invitations',headers=owner,json={'password':'wrong'})).status_code==400
             invite=await client.post('/api/family/invitations',headers=owner,json={'password':'owner123'})
             assert invite.status_code==201
-            payload={'code':invite.json()['code'],'username':'new-family','display_name':'家人','password':'family-long-password'}
+            payload={'code':invite.json()['code'],'username':'new-family','display_name':'家人','password':'Family#2026'}
             joined=await client.post('/api/auth/join',json=payload)
             assert joined.status_code==201
             family={'Authorization':'Bearer '+joined.json()['token']}; target=joined.json()['user']['id']

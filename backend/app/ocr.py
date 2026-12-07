@@ -3,7 +3,6 @@ import os
 from threading import Lock
 from functools import lru_cache
 
-from rapidocr import RapidOCR
 
 OCR_LOCK = Lock()
 
@@ -13,7 +12,8 @@ class OCRBusy(Exception):
 
 
 @lru_cache(maxsize=1)
-def get_ocr_engine() -> RapidOCR:
+def get_ocr_engine():
+    from rapidocr import RapidOCR
     threads = max(1, int(os.getenv("SECRET_APP_OCR_THREADS", "1")))
     return RapidOCR(params={"EngineConfig.onnxruntime.intra_op_num_threads": threads, "EngineConfig.onnxruntime.inter_op_num_threads": 1})
 

@@ -5,7 +5,26 @@ import sqlite3
 import zipfile
 import anyio
 from httpx import ASGITransport, AsyncClient
-from test_full_api import create_app, login
+from test_full_api import create_app as create_fixture_app, login
+
+
+def create_app(tmp_path,monkeypatch):
+    # Legacy v1 format/rollback regression harness only. Production routes are closed.
+    # Keep these compatibility fixtures while browsers still import v1 archives.
+    from fastapi import FastAPI
+    production,path=create_fixture_app(tmp_path,monkeypatch)
+    compatibility=FastAPI();compatibility.include_router(production.router)
+    return compatibility,path
+
+
+def test_production_never_accepts_backup_password_or_plaintext_import(tmp_path,monkeypatch):
+    app,_=create_fixture_app(tmp_path,monkeypatch)
+    async def scenario():
+        async with AsyncClient(transport=ASGITransport(app=app),base_url='https://test') as client:
+            headers=await login(client)
+            for operation in ('export','preview','import'):
+                assert (await client.post('/api/backups/'+operation,headers=headers,json={})).status_code==410
+    anyio.run(scenario)
 
 PASSPHRASE='backup-test-password'
 

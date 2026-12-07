@@ -1,0 +1,36 @@
+<script setup lang="ts">
+import {ref,onUnmounted} from 'vue';
+import {onShow,onHide} from '@dcloudio/uni-app';
+import {api,forgetVault} from '../../api';
+import {lockVault} from '../../utils/session';
+import {vaultMode} from '../../api';
+const sessions=ref<Awaited<ReturnType<typeof api.sessions>>>([]),enabled=ref(false),busy=ref(false),error=ref(''),message=ref('');
+const password=ref(''),code=ref(''),secret=ref(''),qr=ref(''),codes=ref<string[]>([]);
+const recoveryKey=ref(''),encrypted=ref(false);
+async function load(){try{const [state,devices]=await Promise.all([api.security(),api.sessions()]);enabled.value=state.mfa_enabled;sessions.value=devices;}catch(cause){error.value=(cause as Error).message;}}
+onShow(async()=>{encrypted.value=await vaultMode()==='active';await load();});
+onHide(()=>{password.value='';code.value='';secret.value='';qr.value='';codes.value=[];recoveryKey.value='';});
+const hidden=()=>{if(document.hidden){password.value='';code.value='';secret.value='';qr.value='';codes.value=[];recoveryKey.value='';}};document.addEventListener('visibilitychange',hidden);onUnmounted(()=>document.removeEventListener('visibilitychange',hidden));
+async function run(action:()=>Promise<void>){if(busy.value)return;busy.value=true;error.value='';message.value='';try{await action();}catch(cause){error.value=(cause as Error).message;}finally{busy.value=false;}}
+async function verify(){if(!password.value)throw new Error('请填写当前密码');await api.reauth(password.value);password.value='';}
+function setup(){return run(async()=>{await verify();const result=await api.setupMfa();secret.value=result.secret;const QR=await import('qrcode');qr.value=await QR.toDataURL(result.uri,{width:240,margin:2});});}
+function enable(){return run(async()=>{const result=await api.enableMfa(code.value.trim());codes.value=result.recovery_codes;secret.value='';qr.value='';code.value='';enabled.value=true;message.value='双因素登录已启用，请立即离线保存恢复码。';await load();});}
+function disable(){uni.showModal({title:'关闭双因素登录',content:'关闭后，新登录只验证账户密码。',success:result=>{if(result.confirm)void run(async()=>{await verify();await api.disableMfa(code.value.trim());code.value='';message.value='双因素登录已关闭';await load();});}});}
+function revoke(id:string,current:boolean){uni.showModal({title:current?'退出当前设备':'下线设备',content:'此设备的现有会话将立即失效。',success:result=>{if(result.confirm)void run(async()=>{await api.revokeSession(id);if(current){await forgetVault();uni.removeStorageSync('user');uni.reLaunch({url:'/pages/login/login'});}else await load();});}});}
+function downloadCodes(){const url=URL.createObjectURL(new Blob([`安心匣 MFA 恢复码（每个只能使用一次）\n请与资料库离线恢复密钥分别保管。\n\n${codes.value.join('\n')}`],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='anxinxia-mfa-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function rotate(){uni.showModal({title:'更换资料恢复密钥',content:'旧恢复密钥立即失效，所有设备需要重新登录。请离线保存新密钥后离开本页。',success:result=>{if(result.confirm)void run(async()=>{recoveryKey.value=await api.rotateRecovery(password.value);password.value='';message.value='新恢复密钥仅显示本次，请立即下载保存。';});}});}
+function downloadKey(){const url=URL.createObjectURL(new Blob([`安心匣资料恢复密钥\n${recoveryKey.value}\n请离线保管，这不是 MFA 恢复码。`],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='anxinxia-vault-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+</script>
+<template><view class="page security-page"><text class="heading">设备与登录安全</text><text v-if="error" role="alert" class="error">{{error}}</text><text v-if="message" role="status" class="message">{{message}}</text>
+<view class="card"><text class="section-title">自动锁定</text><text class="help">闲置 5 分钟或切到后台时锁定。每个登录会话最多保留 7 天。</text><button class="primary-button" @click="lockVault()">立即锁定</button></view>
+<view class="card"><text class="section-title">双因素登录 · {{enabled?'已启用':'未启用'}}</text><text class="help">可选开启。启用后，新登录还需要验证器中的验证码或一次性恢复码。</text>
+<input v-model="password" password class="input" maxlength="128" aria-label="重新验证密码" placeholder="当前账户密码，用于验证敏感操作"/>
+<button v-if="!enabled&&!secret" :disabled="busy" @click="setup">验证并设置验证器</button>
+<view v-if="secret" class="enrollment"><image v-if="qr" :src="qr" class="qr"/><text class="help">用验证器扫描二维码，或手动填写下面的密钥。设置成功前不会启用。</text><text class="secret">{{secret}}</text></view>
+<input v-if="secret||enabled" v-model="code" class="input" maxlength="80" aria-label="验证器验证码或恢复码" placeholder="六位验证码，关闭时也可使用恢复码"/>
+<button v-if="secret" :disabled="busy" class="primary-button" @click="enable">确认验证码并启用</button><button v-if="enabled" :disabled="busy" class="danger" @click="disable">验证并关闭双因素登录</button>
+<view v-if="codes.length" class="recovery"><text class="section-title">请离线保存恢复码</text><text class="help">关闭本页后不再显示。它用于恢复双因素登录，不是资料库解密密钥。</text><text v-for="value in codes" :key="value" class="secret">{{value}}</text><button @click="downloadCodes">下载恢复码</button><button @click="codes=[]">已离线保存，隐藏恢复码</button></view></view>
+<view class="card"><text class="section-title">登录设备 · {{sessions.length}}</text><view v-for="device in sessions" :key="device.id" class="device"><text>{{device.current?'当前设备':'其他设备'}}</text><text class="help">{{device.device}}</text><text class="help">登录 {{device.created_at}} · 最近活动 {{new Date(device.last_seen*1000).toLocaleString()}}</text><button :disabled="busy" @click="revoke(device.id,device.current)">{{device.current?'退出此设备':'下线此设备'}}</button></view><button :disabled="busy" @click="run(async()=>{await verify();await api.revokeOtherSessions();await load();message='其他设备已下线';})">验证并下线其他所有设备</button><text class="help">设备描述来自客户端，仅用于辨认，不作为身份认证依据。</text></view>
+<view v-if="encrypted||recoveryKey" class="card"><text class="section-title">资料库离线恢复密钥</text><text class="help">忘记密码时用于解开资料主密钥。它与 MFA 恢复码作用不同；开启 MFA 的账户恢复时仍需验证第二因素。</text><button v-if="!recoveryKey" :disabled="busy" @click="rotate">验证上方密码并更换恢复密钥</button><template v-else><text class="secret">{{recoveryKey}}</text><button @click="downloadKey">下载新恢复密钥</button><button @click="recoveryKey='';uni.reLaunch({url:'/pages/login/login'})">已离线保存，重新登录</button></template></view>
+</view></template>
+<style scoped>.security-page{max-width:780px}.heading{display:block;font-size:24px;font-weight:700;margin-bottom:20px}.card{margin-bottom:18px;display:flex;flex-direction:column;gap:16px}.section-title{font-size:17px;font-weight:650}.help{display:block;color:var(--muted);font-size:13px;line-height:1.8;overflow-wrap:anywhere}.input{height:48px;padding:0 12px;border:1px solid var(--border);border-radius:12px;font-size:16px}.error,.message{display:block;padding:12px;margin-bottom:16px;line-height:1.7}.error,.danger{color:#b91c1c}.message,.recovery{background:var(--accent-soft)}.device{display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--border);padding:12px 0}.device button{align-self:flex-start}.qr{width:240px;height:240px;max-width:100%}.enrollment,.recovery{display:flex;flex-direction:column;gap:12px}.recovery{padding:16px;border-radius:12px}.secret{display:block;overflow-wrap:anywhere;font-family:monospace;font-size:15px}button{margin:0;font-size:14px;background:var(--accent-soft);color:var(--accent)}button.primary-button{background:var(--accent);color:white}</style>

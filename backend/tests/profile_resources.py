@@ -52,10 +52,10 @@ async def profile(include_ocr):
     from app.full_app import app
     print(json.dumps({"stage": "app_import", **memory_mb()}), flush=True)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        setup = await client.post("/api/auth/setup", json={"username": "profile-demo", "display_name": "资源测试", "password": "profile-demo-only"})
+        setup = await client.post("/api/auth/setup", json={"username": "profile-demo", "display_name": "资源测试", "password": "Profile#2026"})
         setup.raise_for_status()
         started = time.perf_counter()
-        result = await client.post("/api/auth/login", json={"username": "profile-demo", "password": "profile-demo-only"})
+        result = await client.post("/api/auth/login", json={"username": "profile-demo", "password": "Profile#2026"})
         result.raise_for_status()
         client.headers["Authorization"] = "Bearer " + result.json()["token"]
         login_ms = round((time.perf_counter() - started) * 1000, 1)

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref,onUnmounted } from 'vue';
 import { onLoad, onBackPress, onHide } from '@dcloudio/uni-app';
 import { api, analyzeFile, type IntakeDraft } from '../../api';
 import { categories, fields, type Category } from '../../config';
 import { isSensitive } from '../../utils/credentials';
 import { reviewDraft, saveDraft, type ReviewDraft } from '../../utils/intake';
+import {cancelAnalysis} from '../../utils/local-intake';
+import {onVaultLock,saveLockedDraft,takeLockedDraft} from '../../utils/session';
 
 const openDraft=ref('');
 const text=ref(''), kind=ref('auto'), busy=ref(false), saving=ref(false), status=ref(''), error=ref('');
@@ -12,8 +14,10 @@ const files=ref<File[]>([]), drafts=ref<ReviewDraft[]>([]), reveal=ref(false), s
 const categoryKeys=['auto',...Object.keys(categories)];
 const categoryNames=['自动判断',...Object.values(categories).map(value=>value.name)];
 let allowBack=false;
-onLoad(query=>{if(query?.category&&query.category in categories)kind.value=query.category;});
-onHide(()=>{reveal.value=false;showSource.value='';});
+const unregisterLock=onVaultLock(async()=>{cancelAnalysis();try{const selected=[];for(const file of files.value){const bytes=new Uint8Array(await file.arrayBuffer());let base64='';for(let i=0;i<bytes.length;i+=8192)base64+=String.fromCharCode(...bytes.subarray(i,i+8192));selected.push({name:file.name,type:file.type,base64:btoa(base64)});bytes.fill(0);}await saveLockedDraft({text:text.value,kind:kind.value,drafts:drafts.value,files:selected});}finally{text.value='';drafts.value=[];files.value=[];showSource.value='';}});
+onUnmounted(unregisterLock);
+onLoad(async query=>{if(query?.category&&query.category in categories)kind.value=query.category;const draft=await takeLockedDraft();if(draft){text.value=draft.text;kind.value=draft.kind;drafts.value=draft.drafts;files.value=draft.files.map((f:any)=>new File([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],f.name,{type:f.type}));}});
+onHide(()=>{reveal.value=false;showSource.value='';cancelAnalysis();});
 onBackPress(()=>{
   if(allowBack||(!busy.value&&!saving.value&&!text.value&&!files.value.length&&!drafts.value.some(d=>!d.saved)))return false;
   if(busy.value||saving.value){uni.showToast({title:'正在处理，请稍后返回',icon:'none'});return true;}
@@ -69,7 +73,7 @@ async function analyze(){
       // Keep a failed file and its accompanying text available for retry.
       while(files.value.length){
         status.value=`正在识别 ${files.value[0].name}，扫描件可能需要较长时间`;
-        const result=await analyzeFile(files.value[0],text.value,kind.value);addDrafts(result.records);
+        const result=await analyzeFile(files.value[0],text.value,kind.value,value=>status.value=value);addDrafts(result.records);
         files.value.shift();text.value='';status.value=result.warnings.join('；');
       }
     }
@@ -136,7 +140,7 @@ async function save(one?:ReviewDraft){
     <div class="card input-card" @paste="pasted"><text class="heading">粘贴与文件录入</text><text class="help">本地识别文字、图片、扫描 PDF 和 Word。识别结果需逐条核对后保存。</text>
       <picker aria-label="识别资料类型" :disabled="busy||saving" :range="categoryNames" :value="categoryKeys.indexOf(kind)" @change="kind=categoryKeys[Number($event.detail.value)]"><view class="input">资料类型 · {{categoryNames[categoryKeys.indexOf(kind)]}}</view></picker>
       <textarea v-model="text" class="source-input" :disabled="busy||saving" :maxlength="100000" aria-label="待识别文字" placeholder="在这里粘贴备忘录内容，也可以粘贴图片。多条资料可用空行或 --- 分隔。" />
-      <view class="actions"><button :disabled="busy||saving" @click="paste">一键粘贴</button><button :disabled="busy||saving" @click="pickFiles">选择文件</button><button class="primary-button" :loading="busy" :disabled="busy||saving" @click="analyze">开始识别</button></view>
+      <view class="actions"><button :disabled="busy||saving" @click="paste">一键粘贴</button><button :disabled="busy||saving" @click="pickFiles">选择文件</button><button class="primary-button" :loading="busy" :disabled="busy||saving" @click="analyze">开始识别</button><button v-if="busy" @click="cancelAnalysis">取消识别</button></view>
       <view v-for="(file,index) in files" :key="index" class="file-row"><text>{{file.name}} · {{Math.ceil(file.size/1024)}} KB</text><button :disabled="busy||saving" @click="files.splice(index,1)">移除</button></view>
       <text class="help">每份文件最多 10MB，每批 15 份。PDF 最多 25 页。多张图片可在下方合并到同一份资料。</text>
     </div>

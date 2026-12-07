@@ -17,7 +17,13 @@
     { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "安全与设置" } },
     { "path": "pages/account/account", "style": { "navigationBarTitleText": "账户与密码" } },
     { "path": "pages/backup/backup", "style": { "navigationBarTitleText": "备份与恢复" } },
-    { "path": "pages/intake/intake", "style": { "navigationBarTitleText": "粘贴与文件录入" } }
+    { "path": "pages/intake/intake", "style": { "navigationBarTitleText": "粘贴与文件录入" } },
+    { "path": "pages/unlock/unlock", "style": { "navigationStyle": "custom" } },
+    { "path": "pages/security/security", "style": { "navigationBarTitleText": "设备与登录安全" } },
+    { "path": "pages/recover/recover", "style": { "navigationBarTitleText": "恢复资料库" } },
+    { "path": "pages/migration/migration", "style": { "navigationBarTitleText": "升级资料加密" } },
+    { "path": "pages/send/send", "style": { "navigationBarTitleText": "临时分享" } },
+    { "path": "pages/receive/receive", "style": { "navigationBarTitleText": "安心匣加密分享" } }
   ],
   "globalStyle": {
     "navigationBarTextStyle": "black",

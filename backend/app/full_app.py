@@ -12,15 +12,17 @@ from urllib.parse import quote
 from typing import Literal
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Request
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .database import DATA_DIR, DB_PATH, UPLOAD_DIR
 from .ocr import OCRBusy, recognize_document
+from . import security, vault_v2, migration, key_rotation, temporary_shares
+from .request_limits import RequestLimits
+from .password_policy import validate_new_password
 
 
 CATEGORIES = {"insurance", "account", "document", "anniversary", "matter", "note", "card", "contract"}
@@ -110,9 +112,13 @@ CREATE TABLE IF NOT EXISTS backup_jobs (token_hash TEXT PRIMARY KEY, owner_id IN
 def initialize() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    cipher()
     with db() as connection:
         connection.executescript(SCHEMA)
+        security.initialize(connection)
+        vault_v2.initialize(connection)
+        migration.initialize(connection)
+        key_rotation.initialize(connection)
+        temporary_shares.initialize(connection)
         # Older versions allowed a shared item to be changed into a login.
         connection.execute("DELETE FROM item_shares WHERE item_id IN (SELECT id FROM vault_items WHERE category='account')")
         if "size" not in {column["name"] for column in connection.execute("PRAGMA table_info(vault_images)")}:
@@ -147,16 +153,8 @@ def notify(user_id: int, kind: str, title: str, content: str) -> None:
         connection.execute("INSERT INTO app_notifications(user_id,kind,title,content) VALUES(?,?,?,?)", (user_id, kind, title, content))
 
 
-def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer), token: str | None = Query(default=None)):
-    raw_token = credentials.credentials if credentials else token
-    if not raw_token:
-        raise HTTPException(401, "请先登录")
-    digest = hashlib.sha256(raw_token.encode()).hexdigest()
-    with db() as connection:
-        row = connection.execute("SELECT u.* FROM app_sessions s JOIN app_users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?", (digest, datetime.now(timezone.utc).isoformat())).fetchone()
-    if not row:
-        raise HTTPException(401, "登录已过期，请重新登录")
-    return row
+def current_user(request:Request,credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    return security.authorize(request,credentials)
 
 
 def access_row(item_id: int, user_id: int, edit: bool = False, include_deleted: bool = False):
@@ -164,14 +162,14 @@ def access_row(item_id: int, user_id: int, edit: bool = False, include_deleted: 
         row = connection.execute("SELECT * FROM vault_items WHERE id=?" + ("" if include_deleted else " AND deleted_at IS NULL"), (item_id,)).fetchone()
         if not row:
             raise HTTPException(404, "资料不存在")
+        if row['crypto_json']: raise HTTPException(426, '请使用加密资料接口')
+        pending=connection.execute("SELECT 1 FROM vault_profiles WHERE user_id=? AND state='migrating'",(row['owner_id'],)).fetchone()
+        if edit and pending: raise HTTPException(409, '所有者正在迁移，暂时不能修改')
         if row["owner_id"] == user_id:
             return row
         if row["deleted_at"]: raise HTTPException(403, "没有访问权限")
-        share = connection.execute("SELECT permission FROM item_shares WHERE item_id=? AND target_id=?", (item_id, user_id)).fetchone()
+        share = connection.execute("SELECT permission FROM item_shares WHERE item_id=? AND target_id=? AND active=1", (item_id, user_id)).fetchone()
         if share and (not edit or share["permission"] == "edit"):
-            return row
-        released_rules = connection.execute("SELECT r.item_ids FROM emergency_requests q JOIN emergency_rules r ON r.id=q.rule_id WHERE q.requester_id=? AND q.status='released'", (user_id,)).fetchall()
-        if not edit and any(item_id in json.loads(rule["item_ids"]) for rule in released_rules):
             return row
     raise HTTPException(403, "没有访问权限")
 
@@ -200,6 +198,9 @@ def serialize_item(row, user_id: int, reveal: bool = False, related: dict | None
     result["custom_fields"] = custom_fields
     result["images"] = images
     result["is_owner"] = row["owner_id"] == user_id
+    if result['is_owner']:
+        with db() as connection: backup_key=connection.execute('SELECT source_key FROM backup_item_keys WHERE item_id=?',(row['id'],)).fetchone()
+        result['backup_key']=backup_key['source_key'] if backup_key else f"legacy:{user_id}:{row['id']}:{row['created_at']}"
     result["shared_with"] = shares if result["is_owner"] else []
     if 'owner_name' not in result:
         with db() as connection:
@@ -223,12 +224,16 @@ class LoginPayload(BaseModel):
 class SetupPayload(BaseModel):
     username: str = Field(pattern=r"^[a-zA-Z0-9_.-]{3,64}$")
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+    _validate_password = field_validator('password')(validate_new_password)
 
 
 class ChangePasswordPayload(BaseModel):
     current_password: str = Field(max_length=128)
-    new_password: str = Field(min_length=12, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    _validate_password = field_validator('new_password')(validate_new_password)
 
 
 class JoinPayload(SetupPayload):
@@ -337,7 +342,13 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="安心匣 API", version="1.0.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+app.middleware('http')(security.protect)
+app.include_router(security.router)
+app.include_router(vault_v2.router)
+app.include_router(migration.router)
+app.include_router(key_rotation.router)
+app.include_router(temporary_shares.router)
+app.add_middleware(RequestLimits)
 initialize()
 
 
@@ -346,16 +357,14 @@ def health(): return {"status": "ok"}
 
 
 @app.post("/api/auth/login")
-def login(payload: LoginPayload):
+def login(payload: LoginPayload, request:Request, response:Response):
     with db() as connection:
         user = connection.execute("SELECT * FROM app_users WHERE username=?", (payload.username,)).fetchone()
         if not user or not check_password(payload.password, user["password_hash"]):
             raise HTTPException(401, "账号或密码错误")
-        token = secrets.token_urlsafe(32)
-        expires = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
-        connection.execute("INSERT INTO app_sessions(token_hash,user_id,expires_at) VALUES(?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), user["id"], expires))
-    audit(user["id"], "login", "session")
-    return {"token": token, "user": {"id": user["id"], "username": user["username"], "display_name": user["display_name"]}}
+    result=security.login(user,request,response)
+    if request.headers.get('x-axb-client')=='h5': result.pop('token',None)
+    return result
 
 
 @app.get("/api/auth/status")
@@ -365,7 +374,7 @@ def account_status():
 
 
 @app.post("/api/auth/setup", status_code=201)
-def setup_account(payload: SetupPayload):
+def setup_account(payload: SetupPayload,request:Request,response:Response):
     name = payload.display_name.strip()
     if not name: raise HTTPException(422, "称呼不能为空")
     with db() as connection:
@@ -374,7 +383,7 @@ def setup_account(payload: SetupPayload):
             raise HTTPException(409, "账户已经初始化，请使用现有账号登录")
         connection.execute("INSERT INTO app_users(id,username,display_name,password_hash) VALUES(1,?,?,?)", (payload.username,name,hash_password(payload.password)))
     initialize()
-    return login(LoginPayload(username=payload.username, password=payload.password))
+    return login(LoginPayload(username=payload.username, password=payload.password),request,response)
 
 
 @app.post("/api/auth/password")
@@ -388,6 +397,7 @@ def change_password(payload: ChangePasswordPayload, user=Depends(current_user)):
             raise HTTPException(400, "新密码不能与原密码相同")
         connection.execute("UPDATE app_users SET password_hash=? WHERE id=?", (hash_password(payload.new_password),user["id"]))
         connection.execute("DELETE FROM app_sessions WHERE user_id=?", (user["id"],))
+        connection.execute('DELETE FROM mfa_challenges WHERE user_id=?',(user['id'],))
     audit(user["id"], "password_change", "user", user["id"])
     return {"ok": True}
 
@@ -397,8 +407,9 @@ def me(user=Depends(current_user)): return {"id": user["id"], "username": user["
 
 
 @app.post("/api/auth/logout", status_code=204)
-def logout(credentials: HTTPAuthorizationCredentials = Depends(bearer), user=Depends(current_user)):
-    with db() as connection: connection.execute("DELETE FROM app_sessions WHERE token_hash=?", (hashlib.sha256(credentials.credentials.encode()).hexdigest(),))
+def logout(response:Response,user=Depends(current_user)):
+    with db() as connection: connection.execute("DELETE FROM app_sessions WHERE token_hash=?", (user['session_hash'],))
+    response.delete_cookie(security.COOKIE,path='/')
     audit(user["id"], "logout", "session")
 
 
@@ -432,8 +443,9 @@ def list_items(category: str | None = None, q: str = "", state: str = "active", 
     if state == "trash": clauses.append("v.deleted_at IS NOT NULL")
     elif state == "archived": clauses.extend(["v.deleted_at IS NULL", "v.archived_at IS NOT NULL"])
     else: clauses.extend(["v.deleted_at IS NULL", "v.archived_at IS NULL"])
+    clauses.append("v.crypto_json=''")
     with db() as connection:
-        rows = connection.execute(f"SELECT DISTINCT v.*,u.display_name owner_name FROM vault_items v JOIN app_users u ON u.id=v.owner_id LEFT JOIN item_shares s ON s.item_id=v.id WHERE {' AND '.join(clauses)} ORDER BY v.updated_at DESC,v.id DESC", tuple(params)).fetchall()
+        rows = connection.execute(f"SELECT DISTINCT v.*,u.display_name owner_name FROM vault_items v JOIN app_users u ON u.id=v.owner_id LEFT JOIN item_shares s ON s.item_id=v.id AND s.active=1 WHERE {' AND '.join(clauses)} ORDER BY v.updated_at DESC,v.id DESC", tuple(params)).fetchall()
         related = {"images": {}, "shares": {}, "preferences": {}}
         # Fetch metadata in bounded batches instead of opening two connections per item.
         for offset in range(0, len(rows), 400):
@@ -710,9 +722,10 @@ async def ocr_document(file:UploadFile=File(...),category:str=Form(default='docu
 
 
 @app.get("/api/reminders")
-def reminders(user=Depends(current_user)):
+def reminders(user=Depends(current_user),before:int=0,limit:int|None=None):
     today=date.today()
-    with db() as connection: rows=connection.execute("SELECT r.*,v.title item_title,v.archived_at,v.deleted_at FROM app_reminders r LEFT JOIN vault_items v ON v.id=r.item_id WHERE r.owner_id=? ORDER BY r.event_date",(user["id"],)).fetchall()
+    order='r.id DESC' if limit is not None else 'r.event_date'
+    with db() as connection: rows=connection.execute(f"SELECT r.*,v.title item_title,v.archived_at,v.deleted_at FROM app_reminders r LEFT JOIN vault_items v ON v.id=r.item_id WHERE r.owner_id=? AND (?=0 OR r.id<?) ORDER BY {order} LIMIT ?",(user['id'],before,before,limit if limit is not None else -1)).fetchall()
     result=[]
     for row in rows:
         item=dict(row); event=date.fromisoformat(item["event_date"]); item["days_left"]=(event-today).days
@@ -811,12 +824,13 @@ def remove_family(member_id:int,user=Depends(current_user)):
     with db() as connection:
         connection.execute("DELETE FROM family_members WHERE owner_id=? AND member_id=?", (member_id,user["id"]))
         connection.execute("DELETE FROM item_shares WHERE owner_id=? AND target_id=?", (member_id,user["id"]))
-        connection.execute("DELETE FROM family_members WHERE owner_id=? AND member_id=?",(user["id"],member_id)); connection.execute("DELETE FROM item_shares WHERE owner_id=? AND target_id=?",(user["id"],member_id)); connection.execute("DELETE FROM emergency_rules WHERE owner_id=? AND contact_id=?",(user["id"],member_id))
+        connection.execute("DELETE FROM family_members WHERE owner_id=? AND member_id=?",(user["id"],member_id)); connection.execute("DELETE FROM item_shares WHERE owner_id=? AND target_id=?",(user["id"],member_id))
 
 
 @app.post('/api/family/invitations', status_code=201)
 def invite_family(payload: PasswordPayload, user=Depends(current_user)):
-    if not check_password(payload.password,user['password_hash']): raise HTTPException(400,'账户密码不正确')
+    security.throttle('invite:'+str(user['id']),10,900)
+    if not security.verify_credential(user,payload.password): raise HTTPException(400,'账户密码不正确')
     code=secrets.token_urlsafe(24)
     expires=(datetime.now(timezone.utc)+timedelta(hours=24)).isoformat()
     with db() as connection:
@@ -825,7 +839,7 @@ def invite_family(payload: PasswordPayload, user=Depends(current_user)):
 
 
 @app.post('/api/auth/join', status_code=201)
-def join_family(payload: JoinPayload):
+def join_family(payload: JoinPayload,request:Request,response:Response):
     name=payload.display_name.strip()
     if not name: raise HTTPException(422,'称呼不能为空')
     with db() as connection:
@@ -839,7 +853,7 @@ def join_family(payload: JoinPayload):
         connection.execute('INSERT INTO family_members(owner_id,member_id,relationship) VALUES(?,?,?)',(invite['owner_id'],target,'家人'))
         connection.execute('INSERT INTO family_members(owner_id,member_id,relationship) VALUES(?,?,?)',(target,invite['owner_id'],'家人'))
         connection.execute('UPDATE family_invitations SET used_at=CURRENT_TIMESTAMP WHERE token_hash=?',(invite['token_hash'],))
-    return login(LoginPayload(username=payload.username,password=payload.password))
+    return login(LoginPayload(username=payload.username,password=payload.password),request,response)
 
 
 @app.post("/api/items/{item_id}/shares",status_code=201)
@@ -933,11 +947,7 @@ def audits(user=Depends(current_user)):
 
 @app.get("/api/export")
 def export_data(user=Depends(current_user)):
-    with db() as connection:
-        rows=connection.execute("SELECT * FROM vault_items WHERE owner_id=? AND deleted_at IS NULL ORDER BY id",(user["id"],)).fetchall()
-        reminders_data=[dict(row) for row in connection.execute("SELECT * FROM app_reminders WHERE owner_id=?",(user["id"],))]
-    audit(user["id"],"export","account")
-    return {"exported_at":datetime.now(timezone.utc).isoformat(),"user":{"username":user["username"],"display_name":user["display_name"]},"items":[serialize_item(row,user["id"],True) for row in rows],"reminders":reminders_data}
+    raise HTTPException(410,'明文导出已停用，请使用加密备份')
 
 
 from .backups import router as backup_router

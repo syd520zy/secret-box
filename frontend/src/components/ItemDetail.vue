@@ -144,9 +144,9 @@ function preview(index: number) {
 }
 
 function downloadImage(image: Item["images"][number]) {
-  const url = `${fullImageUrl(image.url)}&download=true`;
+  const url = image.url.startsWith('blob:')?image.url:`${fullImageUrl(image.url)}?download=true`;
   // #ifdef H5
-  window.open(url, "_blank");
+  const link=document.createElement('a');link.href=url;link.download=image.file_name;link.rel='noreferrer';link.click();
   return;
   // #endif
   // #ifndef H5
@@ -212,7 +212,9 @@ function purgeItem() {
         <text class="category-name">{{ categoryInfo.name }}</text>
         <text v-if="!item.is_owner" class="share-tip">来自 {{item.owner_name}} · {{item.can_edit?'可编辑':'仅查看'}}；仅所有者可归档、删除或授权。</text>
       </view>
+      <text v-if="item.backup_complete===false" class="share-tip">这份资料的备份恢复尚未完成，请选择原备份文件继续导入。</text>
       <button v-if="item.can_edit" class="field-action" @click="editItem">编辑</button>
+      <button v-if="item.is_owner" class="field-action" @click="uni.navigateTo({url:'/pages/send/send?id='+item.id})">临时分享</button>
     </view>
 
     <view v-if="!item.deleted_at" class="card organization"><button class="field-action" :disabled="organizing" @click="organize({favorite:!item.favorite})">{{item.favorite?'★ 已收藏':'☆ 收藏'}}</button></view>
@@ -236,6 +238,8 @@ function purgeItem() {
       <template v-else>
         <view class="share-controls"><picker aria-label="共享给谁" :range="family" range-key="display_name" @change="selectedMember=family[Number($event.detail.value)].member_id"><view class="select">{{family.find(v=>v.member_id===selectedMember)?.display_name}}</view></picker><picker aria-label="共享权限" :range="['仅查看','可编辑']" @change="permission=Number($event.detail.value)===0?'view':'edit'"><view class="select">{{permission==='view'?'仅查看':'可编辑'}}</view></picker><button @click="share">授权</button></view>
         <view v-for="shared in item.shared_with" :key="shared.target_id" class="shared-row"><text>{{shared.display_name}} · {{shared.permission==='view'?'仅查看':'可编辑'}}</text><button class="field-action" @click="unshare(shared.target_id)">撤销</button></view>
+        <text v-for="pending in item.pending_shares" :key="pending.target_id" class="share-tip">{{pending.display_name}} · 旧授权已暂停，请在成员完成迁移后，核对指纹并重新授权。</text>
+        <text class="share-tip">撤销会阻止继续访问并轮换后续密钥，无法收回对方已下载的副本。</text>
       </template>
     </view>
     <view class="actions">

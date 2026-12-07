@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import { onHide } from "@dcloudio/uni-app";
 import { api, getUser } from "../../api";
+import {passwordError,PASSWORD_HINT} from '../../utils/password-policy';
 const user = getUser();
 const currentPassword = ref(""), newPassword = ref(""), confirmation = ref(""), error = ref(""), busy = ref(false);
 onHide(clearPasswords);
@@ -10,7 +11,7 @@ async function save() {
   if (busy.value) return;
   error.value = "";
   if (!currentPassword.value) { error.value = "请输入原密码"; return; }
-  if (newPassword.value.length < 12 || newPassword.value.length > 128) { error.value = "新密码长度需为 12～128 位"; return; }
+  const invalid=passwordError(newPassword.value);if(invalid){error.value=invalid;return;}
   if (newPassword.value !== confirmation.value) { error.value = "两次输入的新密码不一致"; return; }
   if (newPassword.value === currentPassword.value) { error.value = "新密码不能与原密码相同"; return; }
   busy.value = true;
@@ -26,7 +27,7 @@ async function save() {
 <template>
   <view class="page account-page"><view class="card"><text class="heading">账户与密码</text><text class="account-name">{{user?.display_name}} · {{user?.username}}</text><text class="description">修改成功后，此账户在所有设备上的会话都会失效，需要使用新密码重新登录。资料和附件保持原样。</text>
     <view class="field"><text>原密码</text><input v-model="currentPassword" password maxlength="128" aria-label="原密码" :disabled="busy" /></view>
-    <view class="field"><text>新密码</text><input v-model="newPassword" password maxlength="128" aria-label="新密码" placeholder="12～128 位" :disabled="busy" /></view>
+    <view class="field"><text>新密码</text><input v-model="newPassword" password maxlength="128" aria-label="新密码" :placeholder="PASSWORD_HINT" :disabled="busy" /></view>
     <view class="field"><text>确认新密码</text><input v-model="confirmation" password maxlength="128" aria-label="确认新密码" :disabled="busy" @confirm="save" /></view>
     <text v-if="error" role="alert" class="error">{{error}}</text><button class="primary-button" :disabled="busy" :loading="busy" @click="save">修改密码并重新登录</button>
   </view></view>

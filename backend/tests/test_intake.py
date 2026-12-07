@@ -6,24 +6,16 @@ from httpx import ASGITransport, AsyncClient
 from test_full_api import create_app, login
 
 
-def test_intake_is_private_and_only_creates_review_drafts(tmp_path,monkeypatch):
-    app, _ = create_app(tmp_path,monkeypatch)
+def test_server_intake_is_closed_and_does_not_invoke_analysis(tmp_path,monkeypatch):
+    app,_=create_app(tmp_path,monkeypatch)
+    from app import intake
+    monkeypatch.setattr(intake,'analyze',lambda *args: (_ for _ in ()).throw(AssertionError('server analysis invoked')))
     async def scenario():
-        async with AsyncClient(transport=ASGITransport(app=app),base_url='http://test') as client:
-            assert (await client.post('/api/intake/analyze',data={'text':'secret'})).status_code == 401
-            owner=await login(client)
-            result=await client.post('/api/intake/analyze',headers=owner,data={'category':'account','text':'平台：测试邮箱\n账号：sample\n密码：do:not:split'})
-            assert result.status_code==200,result.text
-            draft=result.json()['records'][0]
-            assert draft['data']['password']=='do:not:split'
-            assert 'notes' not in draft['data']
-            assert (await client.get('/api/items',headers=owner)).json()==[]
-            broken=await client.post('/api/intake/analyze',headers=owner,files={'file':('broken.docx',b'broken','application/octet-stream')})
-            assert broken.status_code==422
-            broken_pdf=await client.post('/api/intake/analyze',headers=owner,files={'file':('broken.pdf',b'broken','application/pdf')})
-            assert broken_pdf.status_code==422
-            large=await client.post('/api/intake/analyze',headers=owner,files={'file':('large.txt',b'x'*(10*1024*1024+1),'text/plain')})
-            assert large.status_code==413
+        async with AsyncClient(transport=ASGITransport(app=app),base_url='https://test') as client:
+            headers=await login(client)
+            for auth in ({},headers):
+                assert (await client.post('/api/intake/analyze',headers=auth,data={'text':'synthetic-private-text'})).status_code==410
+                assert (await client.post('/api/ocr/document',headers=auth,files={'file':('synthetic.png',b'image','image/png')})).status_code==410
     anyio.run(scenario)
 
 

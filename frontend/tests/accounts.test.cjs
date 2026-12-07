@@ -13,7 +13,8 @@ function accountPage(name, api) {
   const context = { exports: {}, uni: { setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), reLaunch: value => navigation.push(value.url) }, require(module) {
     if (module === 'vue') return vue;
     if (module.endsWith('.vue')) return {};
-    if (module.endsWith('/api')) return { api, getToken: () => '', getUser: () => ({ username: 'test' }) };
+    if (module.endsWith('/api')) return { api, getUser: () => storage.get('user') };
+    if (module.endsWith('password-policy')) {const output={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/utils/password-policy.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:output});return output;}
     if (module === '@dcloudio/uni-app') return { onLoad: fn => hooks.load = fn, onHide: fn => hooks.hide = fn };
     throw new Error(module);
   }};
@@ -28,12 +29,12 @@ test('setup starts empty, validates confirmation and prevents duplicate submissi
   await instance.hooks.load({});
   const p = instance.page;
   assert.equal(p.username.value, ''); assert.equal(p.password.value, '');
-  p.username.value = 'my-vault'; p.displayName.value = '测试用户'; p.password.value = 'test-new-password'; p.confirmation.value = 'wrong';
+  p.username.value = 'my-vault'; p.displayName.value = '测试用户'; p.password.value = 'Admin#2026'; p.confirmation.value = 'wrong';
   await p.login(); assert.equal(calls, 0); assert.ok(p.error.value.includes('不一致'));
   p.confirmation.value = p.password.value;
   const saving = p.login(); await p.login(); assert.equal(calls, 1);
   complete({ token: 'test-token', user: { username: 'my-vault' } }); await saving;
-  assert.equal(instance.storage.get('token'), 'test-token'); assert.equal(p.password.value, '');
+  assert.equal(instance.storage.has('token'), false); assert.equal(instance.storage.get('user').username,'my-vault'); assert.equal(p.password.value, '');
   assert.deepEqual(instance.navigation, ['/pages/home/home']);
 });
 
@@ -47,17 +48,24 @@ test('account status failure is retryable and keeps login disabled', async () =>
 
 test('joining an existing vault uses the one-time invitation flow without public setup',async()=>{
   const calls=[];const i=accountPage('login',{accountStatus:async()=>({needs_setup:false}),joinFamily:async data=>{calls.push(data);return {token:'joined',user:{username:'family-new'}};}});
-  await i.hooks.load({});const p=i.page;p.joining.value=true;p.username.value='family-new';p.displayName.value='家人';p.password.value='family-test-password';p.confirmation.value=p.password.value;p.inviteCode.value='one-time-code';await p.login();
-  assert.equal(calls[0].code,'one-time-code');assert.equal(i.storage.get('token'),'joined');
+  await i.hooks.load({});const p=i.page;p.joining.value=true;p.username.value='family-new';p.displayName.value='家人';p.password.value='Family#2026';p.confirmation.value=p.password.value;p.inviteCode.value='one-time-code';await p.login();
+  assert.equal(calls[0].code,'one-time-code');assert.equal(i.storage.has('token'),false);assert.equal(i.storage.get('user').username,'family-new');
 });
 
 test('password change keeps session on failure and clears credentials and session on success', async () => {
   let failed = true;
   const instance = accountPage('account', { changePassword: async () => { if (failed) throw new Error('原密码不正确'); } });
   const p = instance.page;
-  instance.storage.set('token', 'existing-token'); p.currentPassword.value = 'old'; p.newPassword.value = 'new-long-password'; p.confirmation.value = p.newPassword.value;
+  instance.storage.set('token', 'existing-token'); p.currentPassword.value = 'old'; p.newPassword.value = 'Changed#2026'; p.confirmation.value = p.newPassword.value;
   await p.save(); assert.equal(instance.storage.get('token'), 'existing-token'); assert.equal(p.error.value, '原密码不正确');
   failed = false; await p.save(); assert.equal(instance.storage.has('token'), false); assert.equal(p.currentPassword.value, '');
   assert.deepEqual(instance.navigation, ['/pages/login/login?changed=1']);
   p.newPassword.value = 'other-password'; instance.hooks.hide(); assert.equal(p.newPassword.value, '');
+});
+test('invalid new passwords never reach setup, join or password-change APIs, while legacy login still works',async()=>{
+ let calls=0;const instance=accountPage('login',{accountStatus:async()=>({needs_setup:true}),setup:async()=>calls++});await instance.hooks.load({});const p=instance.page;p.username.value='my-vault';p.displayName.value='本人';
+ for(const value of ['Aa!1234','abcdefgh!','ABCDEFGH!','Abcdefgh1']){p.password.value=value;p.confirmation.value=value;await p.login();assert.ok(p.error.value);assert.equal(calls,0);}
+ p.needsSetup.value=false;p.joining.value=true;await p.login();assert.equal(calls,0);
+ const account=accountPage('account',{changePassword:async()=>calls++});account.page.currentPassword.value='old';account.page.newPassword.value='abcdefgh!';account.page.confirmation.value='abcdefgh!';await account.page.save();assert.equal(calls,0);
+ const old=accountPage('login',{accountStatus:async()=>({needs_setup:false}),login:async()=>{calls++;return {user:{username:'owner'}};}});await old.hooks.load({});old.page.username.value='owner';old.page.password.value='old';await old.page.login();assert.equal(calls,1);
 });

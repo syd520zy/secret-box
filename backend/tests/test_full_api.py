@@ -99,18 +99,13 @@ def test_reminder_family_share_and_emergency(tmp_path, monkeypatch):
             assert (await client.put(f"/api/items/{item['id']}", headers=family, json={"category":"insurance","title":"x","data":{},"security_level":2})).status_code == 403
 
             rule = await client.post("/api/emergency/rules", headers=owner, json={"contact_id":member_id,"item_ids":[item["id"]],"wait_days":7})
-            assert rule.status_code == 201
-            rules = (await client.get("/api/emergency", headers=family)).json()["rules"]
-            request = await client.post(f"/api/emergency/rules/{rules[0]['id']}/request", headers=family)
-            assert request.status_code == 201
-            pending = (await client.get("/api/emergency", headers=owner)).json()["requests"][0]
-            assert pending["status"] == "waiting"
-            assert (await client.post(f"/api/emergency/requests/{pending['id']}/reject", headers=owner)).status_code == 200
+            assert rule.status_code == 410
+            assert (await client.get('/api/emergency',headers=family)).status_code == 410
 
     anyio.run(scenario)
 
 
-def test_all_categories_and_export(tmp_path, monkeypatch):
+def test_all_categories_and_plaintext_export_disabled(tmp_path, monkeypatch):
     app, _ = create_app(tmp_path, monkeypatch)
 
     async def scenario():
@@ -122,7 +117,7 @@ def test_all_categories_and_export(tmp_path, monkeypatch):
             dashboard = await client.get("/api/dashboard", headers=headers)
             assert set(dashboard.json()["counts"]) == {"insurance", "account", "document", "anniversary", "matter", "note", "card"}
             exported = await client.get("/api/export", headers=headers)
-            assert exported.status_code == 200 and len(exported.json()["items"]) == 7
+            assert exported.status_code == 410
 
     anyio.run(scenario)
 
@@ -271,7 +266,7 @@ def test_ocr_busy_and_invalid_image_are_actionable(tmp_path, monkeypatch):
                     raise error
                 monkeypatch.setattr(full_app, "recognize_document", fail)
                 result = await client.post("/api/ocr/document", headers=headers, files={"file": ("demo.png", b"test", "image/png")})
-                assert result.status_code == status
+                assert result.status_code == 410
                 assert result.json()["detail"]
 
     anyio.run(scenario)

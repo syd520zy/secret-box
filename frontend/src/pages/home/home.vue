@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { onShow } from "@dcloudio/uni-app";
-import { api, getToken, getUser, type Item } from "../../api";
+import { api, getUser, type Item } from "../../api";
 import { categories, type Category } from "../../config";
 import BrandMark from "../../components/BrandMark.vue";
 import ItemDetail from "../../components/ItemDetail.vue";
@@ -36,7 +36,7 @@ const visibleItems = computed(() => {
       : (sort.value === 1 ? b.created_at.localeCompare(a.created_at) : b.updated_at.localeCompare(a.updated_at)) || b.id - a.id);
 });
 const filtered = computed(() => Boolean(category.value || query.value || source.value !== "mine" || organization.value !== "all"));
-onShow(() => { if (!getToken()) return uni.reLaunch({ url: "/pages/login/login" }); loadItems(); });
+onShow(() => { if (!getUser()) return uni.reLaunch({ url: "/pages/login/login" }); loadItems(); });
 watch(visibleItems, list => { selectedIds.value=selectedIds.value.filter(id=>list.some(item=>item.id===id)); if (!list.some(item => item.id === selectedId.value)) selectedId.value = list[0]?.id || 0; });
 async function loadItems() {
   const previousScrollTop = scrollTop.value;

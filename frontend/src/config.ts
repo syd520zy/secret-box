@@ -1,4 +1,4 @@
-export const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
+export const API_BASE = import.meta.env.VITE_API_BASE || "";
 
 export const categories = {
   insurance: { name: "保险信息", icon: "保", description: "保单、保费和保障期限", color: "#426b50" },
