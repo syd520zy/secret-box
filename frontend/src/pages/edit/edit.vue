@@ -6,6 +6,9 @@ import { categories, fields, documentTypes, type Category } from "../../config";
 import { fieldId, generatePassword, isSensitive, passwordGroups, safeWebsite } from "../../utils/credentials";
 import { fileSize, isImage } from "../../utils/attachments";
 import PasswordPrompt from "../../components/PasswordPrompt.vue";
+import AppHeader from "../../components/AppHeader.vue";
+import AppIcon from "../../components/AppIcon.vue";
+import AppNav from "../../components/AppNav.vue";
 
 const itemId = ref<number>();
 const editingExisting = ref(false);
@@ -40,6 +43,7 @@ const verifying = ref(false);
 const verificationError = ref("");
 const showVerification = ref(false);
 const expanded = ref(false);
+const showCustomFields = ref(false);
 const showGenerator = ref(false);
 const passwordLength = ref(20);
 const enabledGroups = ref(["upper", "lower", "digits", "symbols"]);
@@ -60,7 +64,7 @@ function hideSensitive() {
   revealPasswords.value = false; showVerification.value = false; verifying.value = false; showGenerator.value = false;
 }
 const currentFields = computed(() => fields[category.value]);
-const displayedFields = computed(() => expanded.value ? currentFields.value : currentFields.value.filter((field, index) => index < 5 || field.type === "password" || data[field.key]));
+const displayedFields = computed(() => expanded.value ? currentFields.value : currentFields.value.filter((field, index) => index < (category.value==='account'?4:5) || field.type === "password" || data[field.key]));
 
 onLoad((query) => { routeQuery = query || {}; return loadForm(); });
 async function loadForm() {
@@ -349,9 +353,11 @@ function changeCategory(index: number) {
 
 <template>
   <view class="page form-page">
+    <AppHeader :title="editingExisting?'编辑资料':'新增资料'"><button :disabled="saving||recognizing||!formReady" @click="save">保存</button></AppHeader>
     <view v-if="loadError" class="empty card" role="alert"><text>{{ loadError }}</text><button @click="loadForm">重新加载</button></view>
     <view v-else-if="!formReady" class="empty">正在读取资料…</view>
     <template v-else>
+    <view v-if="!editingExisting" class="app-segments intake-segments"><button class="chosen"><AppIcon name="edit" :size="16"/> 手动填写</button><button @click="uni.navigateTo({url:'/pages/intake/intake?category='+category})"><AppIcon name="scan" :size="16"/> 从文件识别</button></view>
     <view v-if="copySourceId" class="save-error">正在复制新资料。附件、提醒和共享授权不会复制，隐藏内容需要验证后才能保存。</view>
     <picker aria-label="资料类型" :range="Object.values(categories).map(value=>value.name)" :value="Object.keys(categories).indexOf(category)" @change="changeCategory(Number($event.detail.value))"><view class="type-selector">资料类型：{{categories[category].name}} ▾</view></picker>
     <view v-if="saveError" class="save-error" role="alert">{{ saveError }}</view>
@@ -376,7 +382,8 @@ function changeCategory(index: number) {
       <view v-if="showGenerator" class="generator"><text>长度（8～128）</text><input v-model="passwordLength" type="number" class="input" /><view class="generator-groups"><button v-for="(chars,key) in passwordGroups" :key="key" :class="{chosen:enabledGroups.includes(key)}" @click="toggleGroup(key)">{{ {upper:'大写',lower:'小写',digits:'数字',symbols:'符号'}[key] }}</button></view><button @click="fillPassword">重新生成并填入</button></view>
     </view>
 
-    <view class="card custom-card"><view class="section-head"><text class="section-title">自定义字段</text><text class="image-hint">补充模板之外的信息，隐藏内容仅在验证后显示。</text></view><view v-for="(field,index) in customFields" :key="field.id" class="custom-field"><input v-model="field.label" class="input" maxlength="80" aria-label="字段名称" placeholder="字段名称" /><picker aria-label="自定义字段类型" :range="['文本','隐藏文本','日期']" :value="['text','hidden','date'].indexOf(field.kind)" @change="changeKind(field, Number($event.detail.value))"><view class="custom-type">{{ {text:'文本',hidden:'隐藏文本',date:'日期'}[field.kind] }} ▾</view></picker><picker v-if="field.kind==='date'" mode="date" fields="day" :value="field.value" @change="field.value=String($event.detail.value)"><view class="input date-input">{{field.value||'选择日期'}}</view></picker><input v-else v-model="field.value" maxlength="10000" class="input" aria-label="字段内容" :password="field.kind==='hidden'&&!revealPasswords" placeholder="字段内容" /><view class="custom-actions"><button :disabled="index===0" @click="moveField(index,-1)">上移</button><button :disabled="index===customFields.length-1" @click="moveField(index,1)">下移</button><button class="danger" @click="customFields.splice(index,1)">移除</button></view></view><text v-if="fieldErrors.custom" class="field-error">{{fieldErrors.custom}}</text><button class="text-button" :disabled="customFields.length>=50" @click="addField">＋ 添加字段</button></view>
+    <button v-if="!customFields.length&&!showCustomFields" class="text-button custom-toggle" @click="showCustomFields=true">添加自定义字段</button>
+    <view v-if="showCustomFields||customFields.length" class="card custom-card"><view class="section-head"><text class="section-title">自定义字段</text><text class="image-hint">补充模板之外的信息，隐藏内容仅在验证后显示。</text></view><view v-for="(field,index) in customFields" :key="field.id" class="custom-field"><input v-model="field.label" class="input" maxlength="80" aria-label="字段名称" placeholder="字段名称" /><picker aria-label="自定义字段类型" :range="['文本','隐藏文本','日期']" :value="['text','hidden','date'].indexOf(field.kind)" @change="changeKind(field, Number($event.detail.value))"><view class="custom-type">{{ {text:'文本',hidden:'隐藏文本',date:'日期'}[field.kind] }} ▾</view></picker><picker v-if="field.kind==='date'" mode="date" fields="day" :value="field.value" @change="field.value=String($event.detail.value)"><view class="input date-input">{{field.value||'选择日期'}}</view></picker><input v-else v-model="field.value" maxlength="10000" class="input" aria-label="字段内容" :password="field.kind==='hidden'&&!revealPasswords" placeholder="字段内容" /><view class="custom-actions"><button :disabled="index===0" @click="moveField(index,-1)">上移</button><button :disabled="index===customFields.length-1" @click="moveField(index,1)">下移</button><button class="danger" @click="customFields.splice(index,1)">移除</button></view></view><text v-if="fieldErrors.custom" class="field-error">{{fieldErrors.custom}}</text><button class="text-button" :disabled="customFields.length>=50" @click="addField">＋ 添加字段</button></view>
 
     <view class="card image-card">
       <view class="section-head"><text class="section-title">附件</text><text class="image-hint">图片、PDF、UTF-8 TXT，最多 9 个，每个不超过 10MB</text></view>
@@ -397,9 +404,11 @@ function changeCategory(index: number) {
         <picker :range="['不重复','每日','每周','每月','每年']" @change="reminderRepeat = ['none','daily','weekly','monthly','yearly'][Number($event.detail.value)]"><view class="input date-input">提醒周期：{{ {none:'不重复',daily:'每日',weekly:'每周',monthly:'每月',yearly:'每年'}[reminderRepeat] }}</view></picker>
       </view>
     </view>
-    <button class="primary-button save-button" :loading="saving" :disabled="saving||recognizing" @click="save">保存资料</button>
+    <view class="privacy-note"><AppIcon name="lock" :size="17"/><text>{{category==='account'?'私密 · 账号密码不支持日常共享':'私密 · 仅自己可见，保存后可单独授权'}}</text></view>
+    <button class="primary-button save-button" :loading="saving" :disabled="saving||recognizing" @click="save">保存到安心匣</button>
     </template>
     <PasswordPrompt v-if="showVerification" :error="verificationError" :busy="verifying" @confirm="verify" @cancel="showVerification=false" />
+    <AppNav active="home" :confirm-leave="dirty"/>
   </view>
 </template>
 

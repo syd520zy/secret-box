@@ -4,6 +4,11 @@ import { onBackPress, onLoad, onShow } from "@dcloudio/uni-app";
 import { api, type Item, type Reminder } from "../../api";
 import { fieldId } from "../../utils/credentials";
 import PageState from "../../components/PageState.vue";
+import AppNav from "../../components/AppNav.vue";
+import AppIcon from "../../components/AppIcon.vue";
+const weekOffset=ref(0), selectedDay=ref(''), reminderView=ref('pending');
+const calendarDays=computed(()=>{const now=new Date();now.setDate(now.getDate()-((now.getDay()+6)%7)+weekOffset.value*7);return Array.from({length:7},(_,i)=>{const day=new Date(now);day.setDate(now.getDate()+i);return{date:`${day.getFullYear()}-${String(day.getMonth()+1).padStart(2,'0')}-${String(day.getDate()).padStart(2,'0')}`,day:day.getDate(),week:['一','二','三','四','五','六','日'][i]};});});
+const calendarTitle=computed(()=>calendarDays.value[3].date.slice(0,7).replace('-','年')+'月');
 const loading = ref(false), loadError = ref(""), busy = ref(false), error = ref("");
 const reminders = ref<Reminder[]>([]), items = ref<Item[]>([]), itemFilter = ref(0);
 const showForm = ref(false), editing = ref<number>(), title = ref(""), eventDate = ref(""), advanceDays = ref(7), repeatRule = ref("none"), enabled = ref(true), linkedItem = ref(0);
@@ -17,7 +22,7 @@ const itemOptions = computed(() => {
   return options;
 });
 const groups = computed(() => {
-  const filtered = reminders.value.filter(item=>!itemFilter.value || item.item_id===itemFilter.value);
+  const filtered = reminders.value.filter(item=>(!itemFilter.value || item.item_id===itemFilter.value)&&(!selectedDay.value||item.event_date===selectedDay.value)&&(reminderView.value==='all'||(reminderView.value==='done'?!!item.completed_at:!item.completed_at)));
   return [
     {name:"逾期",rows:filtered.filter(item=>!item.completed_at&&!item.paused&&item.days_left<0)},
     {name:"近期",rows:filtered.filter(item=>!item.completed_at&&!item.paused&&item.days_left>=0&&(item.days_left<=30||item.due))},
@@ -85,11 +90,14 @@ function remove(item:Reminder) {
   }});
 }
 function openItem(item:Reminder){if(item.item_id)uni.navigateTo({url:`/pages/detail/detail?id=${item.item_id}${item.item_state==='trash'?'&deleted=1&returnState=trash':''}`});}
+function reminderActions(item:Reminder){uni.showActionSheet({itemList:['编辑提醒','删除提醒'],success:result=>{if(result.tapIndex===0)openForm(item);else if(result.tapIndex===1)remove(item);}});}
 function pausedReason(item:Reminder){return item.item_state==='trash'?'关联资料在回收站，恢复资料后继续':item.item_state==='archived'?'关联资料已归档，恢复资料后继续':'此提醒已停用';}
 </script>
 
 <template>
   <view class="page reminders-page"><view class="toolbar"><view><text class="heading">{{itemFilter?'资料关联提醒':'提醒日程'}}</text><text class="muted">到期时间、重复周期和关联资料独立维护</text></view><button class="small-primary" :disabled="busy||loading" @click="openForm()">＋ 新增</button></view>
+    <view class="calendar-card"><view class="calendar-month"><button aria-label="上一周" @click="weekOffset--"><AppIcon name="back" :size="16"/></button><text>{{calendarTitle}}</text><button aria-label="下一周" @click="weekOffset++"><AppIcon name="next" :size="16"/></button></view><view class="calendar-days"><button v-for="day in calendarDays" :key="day.date" :class="{chosen:selectedDay===day.date}" @click="selectedDay=selectedDay===day.date?'':day.date"><text>{{day.week}}</text><text>{{day.day}}</text></button></view><button v-if="selectedDay" class="calendar-reset" @click="selectedDay=''">查看全部日期</button></view>
+    <view class="app-segments"><button :class="{chosen:reminderView!=='done'}" @click="reminderView='pending'">待处理 {{reminders.filter(item=>!item.completed_at).length}}</button><button :class="{chosen:reminderView==='done'}" @click="reminderView='done'">已完成</button></view>
     <view v-if="itemFilter" class="filter-note"><text>仅显示这份资料的提醒</text><button @click="itemFilter=0">查看全部提醒</button></view>
     <view v-if="showForm" class="card form"><text class="form-title">{{editing?'编辑提醒':'新增提醒'}}</text>
       <view class="field"><text>提醒名称</text><input v-model="title" maxlength="100" :disabled="busy" class="input" aria-label="提醒名称" placeholder="例如：续交医疗险" /></view>
@@ -100,10 +108,11 @@ function pausedReason(item:Reminder){return item.item_state==='trash'?'关联资
       <view class="enable-row"><text>启用提醒</text><switch :checked="enabled" :disabled="busy" @change="enabled=$event.detail.value" /></view>
       <text v-if="error" role="alert" class="error">{{error}}</text><view class="form-actions"><button :disabled="busy" @click="closeForm">取消</button><button class="primary-button" :disabled="busy" :loading="busy" @click="save">保存提醒</button></view>
     </view>
-    <PageState :loading="loading" :error="loadError" :empty="!groups.length&&!showForm" empty-text="还没有提醒，可点击新增" @retry="load" />
+    <PageState :loading="loading" :error="loadError" :empty="!groups.length&&!showForm" :empty-text="reminders.length?'当前筛选下没有提醒':'还没有提醒，可点击新增'" @retry="load" />
     <view v-show="!loading&&!loadError"><view v-for="group in groups" :key="group.name" class="group"><text class="group-title">{{group.name}} · {{group.rows.length}}</text>
-      <view v-for="item in group.rows" :key="item.id" class="card reminder" :class="{done:item.completed_at}"><view class="date-box"><text class="day">{{item.event_date.slice(8)}}</text><text>{{item.event_date.slice(0,7)}}</text></view><view class="reminder-main"><text class="reminder-title">{{item.title}}</text><text class="meta">提前 {{item.advance_days}} 天 · {{ruleNames[item.repeat_rule]}}</text><button v-if="item.item_id" class="item-link" @click="openItem(item)">{{item.item_title||'关联资料'}}</button><text v-if="item.paused" class="paused">{{pausedReason(item)}}</text><text v-else-if="!item.completed_at" :class="item.days_left<0?'danger':'status'">{{item.days_left<0?`已逾期 ${-item.days_left} 天`:item.days_left===0?'今天到期':`还有 ${item.days_left} 天`}}</text></view><view class="more"><button :disabled="busy" @click="openForm(item)">编辑</button><button v-if="!item.completed_at&&!item.paused" :disabled="busy" @click="complete(item)">{{item.repeat_rule==='none'?'完成':'完成本次'}}</button><button class="danger" :disabled="busy" @click="remove(item)">删除</button></view></view>
+      <view v-for="item in group.rows" :key="item.id" class="card reminder" :class="{done:item.completed_at}"><view class="date-box"><text class="day">{{item.event_date.slice(8)}}</text><text>{{item.event_date.slice(0,7)}}</text></view><view class="reminder-main"><text class="reminder-title">{{item.title}}</text><text class="meta">提前 {{item.advance_days}} 天 · {{ruleNames[item.repeat_rule]}}</text><button v-if="item.item_id" class="item-link" @click="openItem(item)">{{item.item_title||'关联资料'}}</button><text v-if="item.paused" class="paused">{{pausedReason(item)}}</text><text v-else-if="!item.completed_at" :class="item.days_left<0?'danger':'status'">{{item.days_left<0?`已逾期 ${-item.days_left} 天`:item.days_left===0?'今天到期':`还有 ${item.days_left} 天`}}</text></view><view class="more"><button v-if="!item.completed_at&&!item.paused" aria-label="完成本次提醒" :disabled="busy" @click="complete(item)"><AppIcon name="circle" :size="23"/></button><button aria-label="更多提醒操作" :disabled="busy" @click="reminderActions(item)"><AppIcon name="dots-three" :size="21"/></button></view></view>
     </view></view><text class="footnote">提醒展示于应用内；归档或删除关联资料会暂停提醒，永久删除资料会同时删除关联提醒。</text>
+    <AppNav active="reminders" :confirm-leave="showForm&&currentForm()!==formSnapshot"/>
   </view>
 </template>
 

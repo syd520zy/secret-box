@@ -7,3 +7,6 @@ __pycache__/
 .pytest_*/
 *.pyc
 *.axb
+.qa-mobile-data/
+.qa-mobile-seed.ps1
+frontend/.qa-*

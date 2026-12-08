@@ -8,13 +8,13 @@
     },
     {
       "path": "pages/edit/edit",
-      "style": { "navigationBarTitleText": "编辑资料" }
+      "style": { "navigationBarTitleText": "编辑资料", "navigationStyle": "custom" }
     },
-    { "path": "pages/detail/detail", "style": { "navigationBarTitleText": "资料详情" } },
+    { "path": "pages/detail/detail", "style": { "navigationBarTitleText": "资料详情", "navigationStyle": "custom" } },
     { "path": "pages/storage/storage", "style": { "navigationBarTitleText": "归档与回收站" } },
-    { "path": "pages/reminders/reminders", "style": { "navigationBarTitleText": "提醒日程" } },
-    { "path": "pages/family/family", "style": { "navigationBarTitleText": "家庭共享" } },
-    { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "安全与设置" } },
+    { "path": "pages/reminders/reminders", "style": { "navigationBarTitleText": "提醒日程", "navigationStyle": "custom" } },
+    { "path": "pages/family/family", "style": { "navigationBarTitleText": "家庭共享", "navigationStyle": "custom" } },
+    { "path": "pages/mine/mine", "style": { "navigationBarTitleText": "安全与设置", "navigationStyle": "custom" } },
     { "path": "pages/account/account", "style": { "navigationBarTitleText": "账户与密码" } },
     { "path": "pages/backup/backup", "style": { "navigationBarTitleText": "备份与恢复" } },
     { "path": "pages/intake/intake", "style": { "navigationBarTitleText": "粘贴与文件录入" } }

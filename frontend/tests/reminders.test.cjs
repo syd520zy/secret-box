@@ -25,8 +25,17 @@ test('groups overdue, soon, later, paused and completed reminders and filters by
   const rows = [{ id:1,item_id:7,days_left:-1 },{ id:2,item_id:7,days_left:10 },{ id:3,item_id:7,days_left:70 },{ id:4,item_id:7,days_left:-2,paused:true },{ id:5,item_id:7,days_left:0,completed_at:'done' },{ id:6,item_id:9,days_left:0 }];
   const instance = reminderPage({ reminders: async () => rows });
   instance.hooks.load({ item_id:'7' }); await instance.hooks.show();
+  instance.page.reminderView.value='all';
   assert.deepEqual(Array.from(instance.page.groups.value, group=>group.name), ['逾期','近期','以后','已暂停','已完成']);
   assert.equal(instance.page.groups.value.flatMap(group=>group.rows).length, 5);
+});
+
+test('mobile reminder tabs and date selection combine without showing completed tasks as pending',async()=>{
+  const instance=reminderPage({reminders:async()=>[{id:1,event_date:'2030-01-02',days_left:2},{id:2,event_date:'2030-01-03',days_left:3},{id:3,event_date:'2030-01-02',days_left:2,completed_at:'done'}]});
+  instance.hooks.load({});await instance.hooks.show();const p=instance.page;
+  const ids=()=>Array.from(p.groups.value.flatMap(group=>group.rows),row=>row.id);
+  assert.deepEqual(ids(),[1,2]);p.selectedDay.value='2030-01-02';assert.deepEqual(ids(),[1]);
+  p.reminderView.value='done';assert.deepEqual(ids(),[3]);p.selectedDay.value='2030-01-03';assert.deepEqual(ids(),[]);
 });
 
 test('retrying a lost create response reuses the original request then applies changed form data', async () => {
