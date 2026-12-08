@@ -2,6 +2,8 @@
 import { ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import ItemDetail from "../../components/ItemDetail.vue";
+import AppHeader from "../../components/AppHeader.vue";
+import AppNav from "../../components/AppNav.vue";
 const itemId = ref(0);
 const revision = ref(0);
 const deleted = ref(false);
@@ -16,7 +18,7 @@ function changed() {
 </script>
 
 <template>
-  <view class="page detail-container"><ItemDetail v-if="itemId" :key="revision" :item-id="itemId" :deleted="deleted" @changed="changed" /></view>
+  <view class="page detail-container"><AppHeader title="资料详情"/><ItemDetail v-if="itemId" :key="revision" :item-id="itemId" :deleted="deleted" @changed="changed" /><AppNav active="home"/></view>
 </template>
 
 <style scoped>

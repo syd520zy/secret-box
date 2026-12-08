@@ -19,7 +19,8 @@
     "pdfjs-dist": "6.5.438",
     "qrcode": "1.5.4",
     "tesseract.js": "7.0.0",
-    "vue": "3.5.47"
+    "vue": "3.5.47",
+    "@phosphor-icons/web": "2.1.2"
   },
   "devDependencies": {
     "@dcloudio/types": "latest",

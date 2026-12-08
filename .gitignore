@@ -1,4 +1,6 @@
 .venv/
+.idea/
+*.iml
 backend/data/
 frontend/node_modules/
 frontend/dist/
@@ -10,3 +12,6 @@ __pycache__/
 .demo/
 *.pyc
 *.axb
+.qa-mobile-data/
+.qa-mobile-seed.ps1
+frontend/.qa-*

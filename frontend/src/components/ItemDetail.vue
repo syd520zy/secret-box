@@ -6,11 +6,13 @@ import { fileSize, isImage } from "../utils/attachments";
 import { categories, fields } from "../config";
 import { isSensitive, safeWebsite } from "../utils/credentials";
 import PasswordPrompt from "./PasswordPrompt.vue";
+import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{ itemId: number; deleted?: boolean }>();
 const emit = defineEmits<{ changed: []; organized: [] }>();
 const itemId = computed(() => props.itemId);
 const loading = ref(false);
+const showSharing=ref(false),showMoreActions=ref(false);
 const error = ref("");
 const item = ref<Item>();
 const revealPassword = ref(false);
@@ -206,7 +208,7 @@ function purgeItem() {
   <view v-else-if="error" class="empty"><text>{{ error }}</text><button @click="loadItem">重新加载</button></view>
   <view v-else-if="item && categoryInfo" class="detail-page">
     <view class="card title-card">
-      <view class="category-icon" :style="{ backgroundColor: categoryInfo.color }">{{ categoryInfo.icon }}</view>
+      <view :class="['category-icon','symbol-'+item.category]"><AppIcon :name="item.category" :size="26"/></view>
       <view class="title-content">
         <text class="title">{{ item.title }}</text>
         <text class="category-name">{{ categoryInfo.name }}</text>
@@ -222,6 +224,7 @@ function purgeItem() {
     <view v-if="item.images.length" class="card photos"><text class="section-title">附件 · {{item.images.length}}</text><view v-for="(image,index) in item.images" :key="image.id" class="attachment-row"><image v-if="isImage(image)" class="attachment-thumb" :src="fullImageUrl(image.url)" mode="aspectFill" @click="preview(index)" /><text v-else class="file-icon">{{image.content_type==='application/pdf'?'PDF':'TXT'}}</text><view class="attachment-info"><text>{{image.file_name}}</text><text class="photo-hint">{{fileSize(image.size)}}</text></view><button class="field-action" @click="preview(index)">预览</button><button class="field-action" @click="downloadImage(image)">下载</button></view></view>
 
     <view v-if="itemFields.some(field => item?.data[field.key])" class="card information">
+      <text class="section-title">{{item.category==='insurance'?'保单信息':'资料信息'}}</text>
       <view v-for="field in itemFields" :key="field.key" v-show="item.data[field.key]" class="info-row">
         <text class="info-label">{{ field.label }}</text>
         <view class="value-wrap">
@@ -232,7 +235,7 @@ function purgeItem() {
     </view>
     <view v-if="item.custom_fields?.length" class="card information"><view v-for="field in item.custom_fields" :key="field.id" class="info-row"><text class="info-label">{{field.label}} <text v-if="field.kind==='hidden'">· 隐藏字段</text></text><view class="value-wrap"><text class="info-value">{{field.value||'未填写'}}</text><view class="field-actions"><button v-if="field.kind==='hidden'" class="field-action" @click="reveal">{{revealPassword?'隐藏':'显示'}}</button><button v-if="field.value" class="field-action" @click="copyField(`custom:${field.id}`,field.value,field.kind==='hidden')">复制</button></view></view></view></view>
     <view v-if="item.is_owner&&!item.deleted_at" class="card"><text class="section-title">关联提醒 · {{relatedReminders.length}}</text><text v-if="remindersError" class="folder-error">{{remindersError}}</text><view v-for="reminder in relatedReminders" :key="reminder.id" class="info-row"><text class="info-label">{{reminder.event_date}} · {{reminder.completed_at?'已完成':reminder.paused?'已暂停':'待办'}}</text><button class="field-action" @click="uni.navigateTo({url:`/pages/reminders/reminders?item_id=${item.id}&edit=${reminder.id}`})">{{reminder.title}}</button></view><button class="archive-button" @click="uni.navigateTo({url:`/pages/reminders/reminders?item_id=${item.id}`})">管理与新增提醒</button></view>
-    <view v-if="item.is_owner && family.length" class="card share-card">
+    <view v-if="showSharing && item.is_owner && family.length" class="card share-card">
       <text class="section-title">家庭共享</text>
       <text v-if="item.category === 'account'" class="share-tip">账号密码禁止日常共享，可加入紧急传承规则。</text>
       <template v-else>
@@ -245,10 +248,10 @@ function purgeItem() {
     <view class="actions">
       <button v-if="item.can_restore" class="primary-button" @click="restoreItem">恢复资料</button>
       <button v-if="item.can_restore" class="delete-button" @click="purgeItem">永久删除</button>
-      <button v-if="item.is_owner && !item.deleted_at" class="archive-button" @click="uni.navigateTo({url:`/pages/edit/edit?copy=${item.id}`})">复制为新资料</button>
-      <button v-if="item.can_edit" class="primary-button" @click="editItem">编辑资料</button>
-      <button v-if="item.can_archive" class="archive-button" @click="archiveItem">{{ item.archived_at ? "取消归档" : "归档资料" }}</button>
-      <button v-if="item.can_delete" class="delete-button" @click="deleteItem">删除</button>
+      <button v-if="item.can_edit" class="primary-button" @click="editItem"><AppIcon name="edit" :size="16"/> 编辑资料</button>
+      <button v-if="item.is_owner && family.length && !item.deleted_at && item.category!=='account'" class="archive-button" @click="showSharing=!showSharing"><AppIcon name="share" :size="16"/> {{showSharing?'收起共享':'分享'}}</button>
+      <button v-if="item.is_owner&&!item.deleted_at" class="archive-button" @click="showMoreActions=!showMoreActions">{{showMoreActions?'收起操作':'更多操作'}}</button>
+      <template v-if="showMoreActions"><button v-if="item.is_owner && !item.deleted_at" class="archive-button" @click="uni.navigateTo({url:`/pages/edit/edit?copy=${item.id}`})">复制为新资料</button><button v-if="item.can_archive" class="archive-button" @click="archiveItem">{{item.archived_at?'取消归档':'归档资料'}}</button><button v-if="item.can_delete" class="delete-button" @click="deleteItem">删除</button></template>
     </view>
   </view>
   <PasswordPrompt v-if="showVerification" :error="verificationError" :busy="verifying" @confirm="verify" @cancel="showVerification=false;pendingCopy=undefined" />
