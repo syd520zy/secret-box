@@ -11,11 +11,17 @@ const checking = ref(true), loading = ref(false), needsSetup = ref(false), statu
 const joining = ref(false), inviteCode = ref("");
 const challenge=ref(''),factor=ref('');
 const recoveryKey=ref(''),recoverySaved=ref(false);
+function pendingRecovery(user:string){return uni.getStorageSync?.('pending-recovery:'+user);}
+function confirmRecovery(){
+  if(!recoverySaved.value)return;
+  uni.removeStorageSync('pending-recovery:'+getUser()?.username);
+  enterHome();
+}
 function enterHome(){recoveryKey.value='';uni.reLaunch({url:'/pages/home/home'});}
 function downloadRecovery(){const url=URL.createObjectURL(new Blob([`安心匣资料恢复密钥\n账号：${username.value.trim()}\n\n${recoveryKey.value}\n\n请离线保管，不要上传到安心匣或发送给他人。这不是 MFA 恢复码。`],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='anxinxia-vault-recovery.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 onLoad(query => { if (query?.changed) notice.value = "密码已修改，请使用新密码登录。"; return loadStatus(); });
 onHide(() => { password.value = ""; confirmation.value = ""; passwordVisible.value=false; });
-const hideSecrets=()=>{if(document.hidden){passwordVisible.value=false;password.value='';confirmation.value='';factor.value='';recoveryKey.value='';}};
+const hideSecrets=()=>{if(document.hidden){passwordVisible.value=false;password.value='';confirmation.value='';factor.value='';if(recoveryKey.value){recoveryKey.value='';recoverySaved.value=false;needsSetup.value=false;joining.value=false;notice.value='请重新登录，继续保存恢复密钥。';}}};
 if(typeof document!=='undefined'){document.addEventListener('visibilitychange',hideSecrets);onUnmounted(()=>document.removeEventListener('visibilitychange',hideSecrets));}
 function switchMode() {
   api.cancelLogin();challenge.value='';factor.value='';
@@ -27,7 +33,7 @@ function switchMode() {
   error.value = "";
 }
 async function loadStatus() {
-  if (getUser()) {
+  if (getUser() && !pendingRecovery(getUser()!.username)) {
     try{await api.me();return uni.reLaunch({url:'/pages/home/home'});}catch{uni.removeStorageSync('user');}
   }
   checking.value = true; statusError.value = "";
@@ -57,7 +63,13 @@ async function login() {
     uni.removeStorageSync('token');uni.setStorageSync("user", result.user);
     challenge.value='';factor.value='';
     password.value = ""; confirmation.value = "";
-    if(result.recovery_key){recoveryKey.value=result.recovery_key;recoverySaved.value=false;return;}
+    const pending=pendingRecovery(result.user.username);
+    if(result.recovery_key||pending){
+      recoveryKey.value=result.recovery_key||await (await import('../../utils/vault-crypto')).decryptAccount<string>(pending,'pending-recovery');
+      recoverySaved.value=false;
+      if(typeof document!=='undefined'&&document.hidden)hideSecrets();
+      return;
+    }
     enterHome();
   } catch (cause) { error.value = (cause as Error).message;if(challenge.value&&error.value.includes('过期')){challenge.value='';factor.value='';api.cancelLogin();} await loadStatus(); }
   finally { loading.value = false; }
@@ -69,7 +81,7 @@ async function login() {
     <view class="login-welcome-art"><text>每一份重要，</text><text>都有安心的归处。</text><text>为自己，也为在乎的人。</text></view>
     <view class="login-form">
       <PageState :loading="checking" :error="statusError" @retry="loadStatus"/>
-      <view v-if="recoveryKey" class="recovery-panel"><view class="login-card-heading"><text>离线保存恢复密钥</text><text>忘记密码时，用它在你的设备上恢复资料。请不要把密钥保存在安心匣内。</text></view><text class="recovery-key">{{recoveryKey}}</text><button class="login-join" @click="downloadRecovery">下载恢复密钥</button><button class="login-join" :aria-pressed="recoverySaved" @click="recoverySaved=!recoverySaved">{{recoverySaved?'✓ 已离线保存':'确认已离线保存'}}</button><button class="login-submit" :disabled="!recoverySaved" @click="enterHome">进入资料库</button></view>
+      <view v-if="recoveryKey" class="recovery-panel"><view class="login-card-heading"><text>离线保存恢复密钥</text><text>忘记密码时，用它在你的设备上恢复资料。请不要把密钥保存在安心匣内。</text></view><text class="recovery-key">{{recoveryKey}}</text><button class="login-join" @click="downloadRecovery">下载恢复密钥</button><button class="login-join" :aria-pressed="recoverySaved" @click="recoverySaved=!recoverySaved">{{recoverySaved?'✓ 已离线保存':'确认已离线保存'}}</button><button class="login-submit" :disabled="!recoverySaved" @click="confirmRecovery">进入资料库</button></view>
       <template v-else-if="!checking&&!statusError">
         <view class="login-card-heading"><text>{{challenge?'双因素验证':joining?'和家人，一起安心':needsSetup?'开启你的安心匣':'欢迎回来'}}</text><text>{{joining?'使用一次性邀请码，创建自己的私密空间。':needsSetup?'设置账户，开始妥善保管你的重要资料。':'登录后，继续收纳生活里的重要。'}}</text></view>
         <text v-if="notice" role="status" class="notice">{{notice}}</text>

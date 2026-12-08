@@ -6,11 +6,11 @@ const vue = require('vue');
 const { parse, compileScript } = require('@vue/compiler-sfc');
 const ts = require('typescript');
 
-function navigation(route, dirty = false) {
+function navigation(route, dirty = false, previous) {
   const { descriptor } = parse(fs.readFileSync('src/components/AppNav.vue', 'utf8'));
   const code = ts.transpileModule(compileScript(descriptor, { id: 'nav-test', inlineTemplate: true }).content, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
   const visits = [], prompts = [];
-  const context = { exports: {}, getCurrentPages: () => [{ route }], uni: { redirectTo: value => visits.push(value.url), showModal: value => prompts.push(value) }, require(name) {
+  const context = { exports: {}, getCurrentPages: () => [...(previous ? [{ route: previous }] : []), { route }], uni: { navigateBack: () => visits.push('back'), redirectTo: value => visits.push(value.url), showModal: value => prompts.push(value) }, require(name) {
     if (name === 'vue') return vue;
     if (name.endsWith('.vue')) return { __esModule: true, default: {} };
     throw new Error(name);
@@ -36,4 +36,10 @@ test('the highlighted library tab returns from details and confirms unsaved edit
   const home = navigation('pages/home/home');
   home.home();
   assert.equal(home.visits.length, 0);
+});
+
+test('returns to the existing filtered library instance', () => {
+  const detail = navigation('pages/detail/detail', false, 'pages/home/home');
+  detail.home();
+  assert.deepEqual(detail.visits, ['back']);
 });

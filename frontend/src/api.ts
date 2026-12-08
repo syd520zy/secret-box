@@ -56,8 +56,10 @@ async function finishAuthentication(result:AuthResult){
 async function enroll(data:{username:string;display_name:string;password:string;code?:string}):Promise<AuthResult>{
   const invalid=passwordError(data.password);if(invalid)throw new Error(invalid);
   const crypto=await import('./utils/vault-crypto'),generated=await crypto.createProfile(data.password);
+  const sealedRecovery=await crypto.encryptAccount(generated.recovery_key,'pending-recovery');
   pendingMaterial=await crypto.passwordMaterial(data.password,generated.profile.salt);
-  try{const result=await request<AuthResult>({url:'/api/v2/auth/register',method:'POST',data:{username:data.username,display_name:data.display_name,code:data.code||'',profile:generated.profile,credential:generated.credential,recovery_credential:generated.recovery_credential}});return {...await finishAuthentication(result),recovery_key:generated.recovery_key};}catch(error){crypto.forget();pendingMaterial=undefined;throw error;}
+  try{const result=await request<AuthResult>({url:'/api/v2/auth/register',method:'POST',data:{username:data.username,display_name:data.display_name,code:data.code||'',profile:generated.profile,credential:generated.credential,recovery_credential:generated.recovery_credential}});if(result.user)uni.setStorageSync('pending-recovery:'+result.user.username,sealedRecovery);
+    return {...await finishAuthentication(result),recovery_key:generated.recovery_key};}catch(error){crypto.forget();pendingMaterial=undefined;throw error;}
 }
 function sessionHeaders(){return {'X-AXB-Client':'h5',...(csrfToken?{'X-CSRF-Token':csrfToken}:{})};}
 function lockRequired(){if(typeof document!=='undefined')document.dispatchEvent(new Event('vault-locked'));}

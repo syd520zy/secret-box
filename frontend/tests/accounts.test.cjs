@@ -10,9 +10,10 @@ function accountPage(name, api) {
   const { descriptor } = parse(fs.readFileSync(`src/pages/${name}/${name}.vue`, 'utf8'));
   const code = ts.transpileModule(compileScript(descriptor, { id: 'account-test' }).content, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
   const hooks = {}, storage = new Map(), navigation = [];
-  const context = { exports: {}, uni: { setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), reLaunch: value => navigation.push(value.url) }, require(module) {
+  const context = { exports: {}, uni: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), reLaunch: value => navigation.push(value.url) }, require(module) {
     if (module === 'vue') return vue;
     if (module.endsWith('.vue')) return {};
+    if (module.endsWith('vault-crypto')) return { decryptAccount: async envelope => envelope.mockSecret };
     if (module.endsWith('/api')) return { api, getUser: () => storage.get('user') };
     if (module.endsWith('password-policy')) {const output={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/utils/password-policy.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:output});return output;}
     if (module === '@dcloudio/uni-app') return { onLoad: fn => hooks.load = fn, onHide: fn => hooks.hide = fn };
@@ -68,4 +69,28 @@ test('invalid new passwords never reach setup, join or password-change APIs, whi
  p.needsSetup.value=false;p.joining.value=true;await p.login();assert.equal(calls,0);
  const account=accountPage('account',{changePassword:async()=>calls++});account.page.currentPassword.value='old';account.page.newPassword.value='abcdefgh!';account.page.confirmation.value='abcdefgh!';await account.page.save();assert.equal(calls,0);
  const old=accountPage('login',{accountStatus:async()=>({needs_setup:false}),login:async()=>{calls++;return {user:{username:'owner'}};}});await old.hooks.load({});old.page.username.value='owner';old.page.password.value='old';await old.page.login();assert.equal(calls,1);
+});
+
+test('a refreshed enrollment requires login and acknowledgement before clearing its pending key', async () => {
+  const user = { username: 'family-new' };
+  const key = 'pending-recovery:' + user.username;
+  const instance = accountPage('login', {
+    accountStatus: async () => ({ needs_setup: false }),
+    login: async () => ({ user })
+  });
+  instance.storage.set('user', user);
+  instance.storage.set(key, { mockSecret: 'fixture' });
+  await instance.hooks.load({});
+  assert.deepEqual(instance.navigation, []);
+  const p = instance.page;
+  p.username.value = user.username;
+  p.password.value = 'Family#2026';
+  await p.login();
+  assert.equal(p.recoveryKey.value, 'fixture');
+  p.confirmRecovery();
+  assert.equal(instance.storage.has(key), true);
+  p.recoverySaved.value = true;
+  p.confirmRecovery();
+  assert.equal(instance.storage.has(key), false);
+  assert.deepEqual(instance.navigation, ['/pages/home/home']);
 });

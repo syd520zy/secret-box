@@ -87,11 +87,11 @@ async function runBatch(action: "archive"|"trash") {
   finally {batchBusy.value=false;}
 }
 function batchTrash() {uni.showModal({title:"移入回收站",content:`将选中的 ${selectedIds.value.length} 条资料移入回收站，可稍后恢复。`,success:result=>{if(result.confirm)runBatch("trash");}});}
-function browse(type: Category | '' = '', shared = false) {
-  category.value = type; source.value = shared ? 'shared' : 'mine';
-  organization.value = 'all'; query.value = ''; bulk.value = false; selectedIds.value = [];
+function browse(shared = false) {
+  source.value = shared ? 'shared' : 'mine';
+  organization.value = 'all'; bulk.value = false; selectedIds.value = [];
 }
-function favorites() { category.value = ''; source.value = 'all'; organization.value = 'favorites'; }
+function favorites() { source.value = 'all'; organization.value = 'favorites'; }
 function storage(state:string){uni.navigateTo({url:`/pages/storage/storage?state=${state}`});}
 function go(page: string) { uni.navigateTo({ url: `/pages/${page}/${page}` }); }
 function dateLabel(value: string) { return value.slice(0, 16).replace("T", " "); }
@@ -101,9 +101,9 @@ function dateLabel(value: string) { return value.slice(0, 16).replace("T", " ");
     <view class="home-top"><view><text class="greeting">你好，{{user?.display_name||'欢迎回来'}}</text><text class="home-title">{{heading}}</text></view><button class="user-avatar" aria-label="账户与安全" @click="go('mine')"><AppIcon name="mine" :size="33"/></button></view>
     <view class="home-hero"><text>把重要的，都收好</text><text>{{loading?'读取中':items.filter(item=>item.is_owner).length+' 份资料'}} · 已加密保管</text></view>
     <view class="home-search"><AppIcon name="search" :size="18"/><input v-model="query" aria-label="搜索我的资料" placeholder="搜索我的资料"/><button v-if="query" aria-label="清空搜索" @click="query=''">清空</button></view>
-    <view class="category-grid"><button v-for="(info,key) in homeCategories" :key="key" :class="{chosen:category===key}" @click="category===key?browse():browse(key as Category)"><AppIcon :name="key" :size="25"/><text>{{({insurance:'保险',account:'账号',document:'证件',card:'银行卡',anniversary:'纪念日',contract:'合同',note:'笔记',matter:'其他'} as Record<string,string>)[key]}}</text></button></view>
+    <view class="category-grid"><button v-for="(info,key) in homeCategories" :key="key" :class="{chosen:category===key}" @click="category=category===key?'':key as Category"><AppIcon :name="key" :size="25"/><text>{{({insurance:'保险',account:'账号',document:'证件',card:'银行卡',anniversary:'纪念日',contract:'合同',note:'笔记',matter:'其他'} as Record<string,string>)[key]}}</text></button></view>
     <view class="home-section-heading"><text>{{filtered?heading:'最近更新'}}</text><button @click="showTools=!showTools">管理与筛选 <AppIcon name="next" :size="13"/></button></view>
-    <view v-if="showTools" class="home-tools"><view class="tool-row"><button :class="{chosen:source==='mine'&&organization==='all'}" @click="browse()">全部资料</button><button :class="{chosen:organization==='favorites'}" @click="favorites">收藏</button><button :class="{chosen:source==='shared'}" @click="browse('',true)">共享给我</button></view><view class="tool-row"><picker :range="sortNames" :value="sort" @change="sort=Number($event.detail.value)"><view class="tool-picker">{{sortNames[sort]}}</view></picker><button @click="go('intake')">文件识别录入</button><button @click="bulk=!bulk;selectedIds=[];batchMessage=''">{{bulk?'退出选择':'批量整理'}}</button></view><view class="tool-row"><button @click="storage('archived')">归档</button><button @click="storage('trash')">回收站</button></view></view>
+    <view v-if="showTools" class="home-tools"><view class="tool-row"><button :class="{chosen:source==='mine'&&organization==='all'}" @click="browse()">全部资料</button><button :class="{chosen:organization==='favorites'}" @click="favorites">收藏</button><button :class="{chosen:source==='shared'}" @click="browse(true)">共享给我</button></view><view class="tool-row"><picker :range="sortNames" :value="sort" @change="sort=Number($event.detail.value)"><view class="tool-picker">{{sortNames[sort]}}</view></picker><button @click="go('intake')">文件识别录入</button><button @click="bulk=!bulk;selectedIds=[];batchMessage=''">{{bulk?'退出选择':'批量整理'}}</button></view><view class="tool-row"><button @click="storage('archived')">归档</button><button @click="storage('trash')">回收站</button></view></view>
     <view v-if="bulk" class="bulk-toolbar"><button :disabled="batchBusy" @click="selectAll">全选 / 取消</button><text>已选 {{selectedIds.length}}</text><button :disabled="!selectedIds.length||batchBusy" @click="runBatch('archive')">归档</button><button :disabled="!selectedIds.length||batchBusy" @click="batchTrash">删除</button></view><text v-if="batchMessage" class="batch-message">{{batchMessage}}</text>
     <view v-if="loading" class="state-panel"><text class="state-title">正在打开你的资料匣</text><text class="state-copy">请稍等…</text></view>
     <view v-else-if="error" class="state-panel" role="alert"><text class="state-title">暂时无法读取资料</text><text class="state-copy">{{error}}</text><button class="primary-button" @click="loadItems">重新加载</button></view>

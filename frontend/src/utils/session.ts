@@ -30,7 +30,8 @@ export async function lockVault(notify=true){
 export async function unlockVault(password:string){
   try{await api.unlock(password);}catch(error){crypto.lock();throw error;}
   locked=false;lastActivity=Date.now();
-  uni.reLaunch({url:draft?.route||'/pages/home/home'});
+  const pending=uni.getStorageSync?.('pending-recovery:'+getUser()?.username);
+  uni.reLaunch({url:pending?'/pages/login/login':draft?.route||'/pages/home/home'});
 }
 
 export function installSession(){

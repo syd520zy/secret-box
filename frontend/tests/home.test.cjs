@@ -34,3 +34,13 @@ test('mobile and desktop item rows open the detail page, while bulk selection st
     assert.deepEqual(Array.from(page.selectedIds.value), [8]);
   }
 });
+
+test('favorites preserve the selected category and keyword', () => {
+  const { page } = homePage(390);
+  page.category.value = 'card';
+  page.query.value = 'bank';
+  page.favorites();
+  assert.equal(page.category.value, 'card');
+  assert.equal(page.organization.value, 'favorites');
+  assert.equal(page.query.value, 'bank');
+});
