@@ -1,4 +1,6 @@
 .venv/
+.idea/
+*.iml
 backend/data/
 frontend/node_modules/
 frontend/dist/
