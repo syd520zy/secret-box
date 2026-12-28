@@ -1,0 +1,194 @@
+package cn.anxin.local;
+
+import android.app.*;
+import android.content.*;
+import android.hardware.biometrics.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.CalendarContract;
+import android.security.keystore.*;
+import android.util.Base64;
+import android.view.*;
+import android.webkit.*;
+import android.widget.Toast;
+import java.io.*;
+import java.security.KeyStore;
+import javax.crypto.*;
+import javax.crypto.spec.GCMParameterSpec;
+
+public final class Vault extends Activity {
+    private static final String HOME="https://vault.invalid/index.html";
+    private WebView view;
+    private ValueCallback<Uri[]> selection;
+    private byte[] output;
+    private boolean picking;
+    private long leftAt;
+    private CancellationSignal prompt;
+    private void toast(String msg){ runOnUiThread(()->Toast.makeText(this,msg,Toast.LENGTH_LONG).show()); }
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        view=new WebView(this);
+        view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        WebSettings s=view.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setBlockNetworkLoads(true);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        view.setWebViewClient(new WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
+                Uri u=r.getUrl();
+                String path=u.getPath();
+                if("https".equals(u.getScheme())&&"vault.invalid".equals(u.getAuthority())&&path!=null&&path.matches("/(index[.]html|assets/[a-zA-Z0-9_-]+[.](js|css))")){
+                    try{
+                        String type=path.endsWith(".html")?"text/html":path.endsWith(".js")?"application/javascript":"text/css";
+                        return new WebResourceResponse(type,"UTF-8",getAssets().open(path.substring(1)));
+                    }catch(IOException ignored){}
+                }
+                return new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
+            }
+        });
+        view.setWebChromeClient(new WebChromeClient(){
+            @Override public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> cb,FileChooserParams p){
+                if(selection!=null)selection.onReceiveValue(null);
+                selection=cb;
+                choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1);
+                return true;
+            }
+        });
+        view.addJavascriptInterface(new Local(),"Offline");
+        setContentView(view);
+        view.loadUrl(HOME);
+    }
+    private void choose(Intent i,int request){
+        picking=true;leftAt=SystemClock.elapsedRealtime();
+        try{startActivityForResult(i,request);}
+        catch(ActivityNotFoundException e){picking=false;clearPending();toast("未找到文件选择器");}
+    }
+    private void clearPending(){
+        if(selection!=null){selection.onReceiveValue(null);selection=null;}
+        if(output!=null){java.util.Arrays.fill(output,(byte)0);output=null;}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        picking=false;
+        if(SystemClock.elapsedRealtime()-leftAt>300000L){clearPending();lock();return;}
+        Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
+        if(uri!=null&&"content".equals(uri.getScheme())){
+            if(request==1&&selection!=null){selection.onReceiveValue(new Uri[]{uri});selection=null;}
+            if(request==2&&output!=null){
+                byte[] bytes=output;output=null;
+                new Thread(()->{
+                    try(OutputStream stream=getContentResolver().openOutputStream(uri,"wt")){
+                        stream.write(bytes);stream.flush();toast("已写入所选位置");
+                    }catch(Exception e){toast("保存失败，请重试");}
+                    finally{java.util.Arrays.fill(bytes,(byte)0);}
+                }).start();
+            }
+        }
+        clearPending();
+    }
+    private void lock(){
+        if(prompt!=null)prompt.cancel();
+        view.evaluateJavascript("window.lockVault?.()",null);
+    }
+    @Override protected void onStop(){
+        super.onStop();
+        if(!picking){view.setVisibility(View.INVISIBLE);lock();}
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(view!=null){
+            view.evaluateJavascript("void 0",ignored->view.setVisibility(View.VISIBLE));
+            view.evaluateJavascript("window.refreshPermission?.()",null);
+        }
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        view.evaluateJavascript("window.refreshPermission?.()",null);
+    }
+    @Override public void onBackPressed(){lock();}
+    @Override protected void onDestroy(){clearPending();view.destroy();super.onDestroy();}
+    private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
+    private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
+    private final class Local {
+        @JavascriptInterface public boolean stage(String data){
+            android.util.AtomicFile file=new android.util.AtomicFile(new File(getNoBackupFilesDir(),"weekly.axb"));
+            if(data.isEmpty()){file.delete();return !file.getBaseFile().exists();}
+            try{
+                byte[] bytes=decode(data);
+                FileOutputStream stream=file.startWrite();
+                try{stream.write(bytes);file.finishWrite(stream);return true;}
+                catch(Exception e){file.failWrite(stream);return false;}
+            }catch(Exception e){return false;}
+        }
+        @JavascriptInterface public void schedule(String json){Alarms.schedule(Vault.this,json);}
+        @JavascriptInterface public boolean notifications(){return getSystemService(NotificationManager.class).areNotificationsEnabled();}
+        @JavascriptInterface public void permission(){
+            runOnUiThread(()->{
+                if(Build.VERSION.SDK_INT>=33&&!notifications())requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},10);
+                else toast(notifications()?"通知已开启":"请在系统设置允许通知");
+            });
+        }
+        @JavascriptInterface public void calendar(long start,String day){
+            runOnUiThread(()->{
+                Intent i=new Intent(Intent.ACTION_INSERT,CalendarContract.Events.CONTENT_URI)
+                    .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME,start).putExtra(CalendarContract.EXTRA_EVENT_END_TIME,start+900000)
+                    .putExtra(CalendarContract.Events.TITLE,"安心匣待办").putExtra(CalendarContract.Events.DESCRIPTION,"请解锁查看事项，截止 "+day);
+                try{startActivity(i);}catch(ActivityNotFoundException e){toast("未找到日历应用");}
+            });
+        }
+        @JavascriptInterface public void write(String name,String bytes){
+            runOnUiThread(()->{
+                output=decode(bytes);
+                choose(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,new File(name).getName()),2);
+            });
+        }
+        @JavascriptInterface public void disableBio(){runOnUiThread(()->{
+            try{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);ks.deleteEntry("local");
+                getSharedPreferences("bio",0).edit().clear().apply();toast("已关闭");}
+            catch(Exception e){toast("无法关闭，请重试");}
+        });}
+        @JavascriptInterface public void biometric(String value){runOnUiThread(()->bio(value));}
+    }
+    private void bio(String value){
+        boolean setup=!value.isEmpty();
+        SharedPreferences prefs=getSharedPreferences("bio",0);
+        try {
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            if(setup){
+                KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
+                gen.init(new KeyGenParameterSpec.Builder("local",KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setUserAuthenticationRequired(true)
+                    .setUserAuthenticationParameters(0,KeyProperties.AUTH_BIOMETRIC_STRONG).setInvalidatedByBiometricEnrollment(true).build());
+                cipher.init(Cipher.ENCRYPT_MODE,gen.generateKey());
+            }else{
+                KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
+                cipher.init(Cipher.DECRYPT_MODE,ks.getKey("local",null),new GCMParameterSpec(128,decode(prefs.getString("iv",""))));
+            }
+            prompt=new CancellationSignal();
+            new BiometricPrompt.Builder(this).setTitle(setup?"启用生物识别":"解锁安心匣")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButton("取消",getMainExecutor(),(d,i)->{}).build()
+                .authenticate(new BiometricPrompt.CryptoObject(cipher),prompt,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result){
+                        try{
+                            if(setup){
+                                byte[] wrapped=cipher.doFinal(decode(value));
+                                prefs.edit().putString("iv",encode(cipher.getIV())).putString("key",encode(wrapped)).apply();toast("已开启");
+                            }else{
+                                byte[] raw=cipher.doFinal(decode(prefs.getString("key","")));
+                                view.evaluateJavascript("window.bioOpen('"+encode(raw)+"')",null);
+                                java.util.Arrays.fill(raw,(byte)0);
+                            }
+                        }catch(Exception e){toast("请使用主密码");}
+                    }
+                });
+        }catch(Exception e){toast("生物识别未设置或不可用，请使用主密码");}
+    }
+}

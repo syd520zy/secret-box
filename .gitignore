@@ -13,5 +13,8 @@ __pycache__/
 *.pyc
 *.axb
 .qa-mobile-data/
+mobile/out/
+*.p12
+*.jks
 .qa-mobile-seed.ps1
 frontend/.qa-*

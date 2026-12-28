@@ -46,7 +46,8 @@ function checkedZip(bytes:Uint8Array){
 }
 function validDay(value:unknown){if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||Number(value.slice(0,4))<1)return false;const date=new Date(value+'T00:00:00Z');return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value;}
 function validTimestamp(value:unknown){return typeof value==='string'&&validDay(value.slice(0,10))&&Number.isFinite(Date.parse(value));}
-export function validateManifest(value:any):asserts value is BackupManifest{
+export function validateManifest(value:any,offline=false):asserts value is BackupManifest{
+ if(value?.offline!==undefined&&(!offline||value.offline!==1))throw new Error('本地资料包只能在离线版打开');
  if(value?.format!=='anxinxia'||![1,2].includes(value.version)||!Array.isArray(value.items)||value.items.length>10000||!Array.isArray(value.reminders)||value.reminders.length>20000||!Array.isArray(value.folders)||value.folders.length>1000)throw new Error('备份清单无效');
  const keys=new Set<string>(),files=new Set<string>(),reminders=new Set<string>();
  const folders=new Set<string>();for(const folder of value.folders){if(!folder||typeof folder.key!=='string'||!folder.key||folder.key.length>128||folders.has(folder.key)||typeof folder.name!=='string'||!folder.name.trim()||folder.name.length>80)throw new Error('备份文件夹无效');folders.add(folder.key);}
@@ -64,13 +65,13 @@ export function validateManifest(value:any):asserts value is BackupManifest{
  for(const row of value.reminders){if(!row||typeof row.key!=='string'||row.key.length>128||reminders.has(row.key)||(row.item&&!keys.has(row.item))||typeof row.title!=='string'||!row.title.trim()||row.title.length>100||!validDay(row.event_date)||!Number.isInteger(row.advance_days)||row.advance_days<0||row.advance_days>3650||!['none','daily','weekly','monthly','yearly'].includes(row.repeat_rule)||(row.completed_at&&!validTimestamp(row.completed_at)))throw new Error('备份提醒无效');reminders.add(row.key);}
 }
 
-export async function packBackup(manifest:BackupManifest,file:(entry:string)=>Promise<Uint8Array>,passphrase:string){
- validateManifest(manifest);const salt=crypto.getRandomValues(new Uint8Array(16)),material=await derive(passphrase,salt,600000),id=crypto.randomUUID(),key=await aes(material),entries:Record<string,Uint8Array>={};material.fill(0);let total=0;
+export async function packBackup(manifest:BackupManifest,file:(entry:string)=>Promise<Uint8Array>,passphrase:string,offline=false){
+ validateManifest(manifest,offline);const salt=crypto.getRandomValues(new Uint8Array(16)),material=await derive(passphrase,salt,600000),id=crypto.randomUUID(),key=await aes(material),entries:Record<string,Uint8Array>={};material.fill(0);let total=0;
  for(const item of manifest.items)for(const f of item.files){const bytes=await file(f.entry);if(bytes.length!==f.size||await digest(bytes)!==f.sha256)throw new Error('导出附件校验失败');entries[f.entry]=utf8.encode(JSON.stringify(await encryptBytes(key,bytes,id+'/'+f.entry,'backup')));total+=entries[f.entry].length;if(total>LIMIT-16*1024*1024)throw new Error('备份超过 512MB');}
  const value={format:'anxinxia',version:2,kdf:'pbkdf2-sha256',iterations:600000,salt:encode64(salt),id,manifest:await encryptBytes(key,utf8.encode(JSON.stringify({...manifest,version:2})),id+'/manifest','backup')};
  entries['envelope.json']=utf8.encode(JSON.stringify(value));if(entries['envelope.json'].length>8*1024*1024)throw new Error('备份清单过大');return zipSync(entries,{level:0});
 }
-export async function unpackBackup(bytes:Uint8Array,passphrase:string){
+export async function unpackBackup(bytes:Uint8Array,passphrase:string,offline=false){
  if(!bytes.length||bytes.length>LIMIT)throw new Error('请选择非空、最多 512MB 的备份');
  if(bytes[0]!==80||bytes[1]!==75){
   if(bytes.length>8*1024*1024)throw new Error('旧 JSON 清单过大');const raw=JSON.parse(decode.decode(bytes).replace(/^\uFEFF/,''));if(!Array.isArray(raw?.items))throw new Error('旧 JSON 格式无效');
@@ -84,7 +85,7 @@ export async function unpackBackup(bytes:Uint8Array,passphrase:string){
  const material=await derive(passphrase,salt,envelope.iterations),key=await aes(material);
  let manifest:BackupManifest;
  try{manifest=JSON.parse(decode.decode(envelope.version===1?await decryptFernet(utf8.encode(envelope.manifest),material):await decryptBytes(key,envelope.manifest,envelope.id+'/manifest','backup')));}catch{material.fill(0);throw new Error('备份口令错误、文件损坏或格式无效');}
- validateManifest(manifest);
+ validateManifest(manifest,offline);
  const expected=new Set(['envelope.json',...manifest.items.flatMap(item=>item.files.map(f=>f.entry))]);if(Object.keys(entries).some(name=>!expected.has(name))||expected.size!==Object.keys(entries).length){material.fill(0);throw new Error('备份清单与附件不一致');}
  async function file(entry:string){const f=manifest.items.flatMap(i=>i.files).find(f=>f.entry===entry);if(!f||!entries[entry])throw new Error('备份附件缺失');const bytes=envelope.version===1?await decryptFernet(entries[entry],material):await decryptBytes(key,JSON.parse(decode.decode(entries[entry])) as Envelope,envelope.id+'/'+entry,'backup');if(bytes.length!==f.size||await digest(bytes)!==f.sha256)throw new Error('备份附件校验失败');return bytes;}
  // Verify every attachment before showing the confirmation UI. Plaintext is released per file.
