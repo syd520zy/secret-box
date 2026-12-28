@@ -10,7 +10,8 @@ import java.io.*;
 public final class Snapshot extends ContentProvider {
     @Override public boolean onCreate(){return true;}
     @Override public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException {
-        if(!"r".equals(mode)||!"/weekly".equals(uri.getPath())||
+        if(!"r".equals(mode)||!"content://cn.anxin.local.snapshot/weekly".equals(uri.toString())||
+            !BundledPlugin.PACKAGE.equals(getCallingPackage())||
             getContext().getPackageManager().checkSignatures(Binder.getCallingUid(),android.os.Process.myUid())!=PackageManager.SIGNATURE_MATCH)
             throw new SecurityException();
         return ParcelFileDescriptor.open(new File(getContext().getNoBackupFilesDir(),"weekly.axb"),ParcelFileDescriptor.MODE_READ_ONLY);

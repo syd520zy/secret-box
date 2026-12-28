@@ -39,6 +39,7 @@ def drill():
         days=30,
         grace=14,
         upload="u" * 40,
+        manage="m" * 40,
         checkin="c" * 40,
     )
     with TemporaryDirectory() as root:
@@ -47,12 +48,13 @@ def drill():
             for target in ["owner", contact]:
                 relay.challenge(target, mail)
                 relay.verify(target, outbox.pop()[1].splitlines()[-1])
-            for data in packs:
+            for index, data in enumerate(packs):
                 body = base64.b64decode(data)
                 response = app.put(
-                    "/package",
+                    "/package" if index == 0 else "/family/package/" + contact,
                     headers={
-                        "Authorization": "Bearer " + cfg["upload"],
+                        "Authorization": "Bearer "
+                        + cfg["upload" if index == 0 else "manage"],
                         "X-SHA256": sha(body),
                     },
                     content=body,

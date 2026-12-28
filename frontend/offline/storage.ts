@@ -8,7 +8,7 @@ import {
   passwordMaterial,
   type Envelope,
 } from '../src/utils/vault-crypto'
-import { labels, empty, schedules, strings, type Store, type Kind } from './model'
+import { labels, empty, schedules, strings, subset, type Selection, type Store, type Kind } from './model'
 
 export const MAX = 32 * 1024 * 1024
 const utf8 = new TextEncoder()
@@ -80,20 +80,20 @@ export async function snapshot(next?: Snapshot, previous?: Snapshot): Promise<Sn
 }
 type Local = BackupManifest & {
   offline?: 1
-  scope?: 'personal' | 'delivery'
+  scope?: 'personal' | 'delivery' | 'selection'
   recipient?: string
   tabs?: string[]
   contacts?: Store['contacts']
 }
 // A prefix also prevents pre-offline H5 clients from treating these as ordinary AXB exports.
 const magic = utf8.encode('ANX-LOCAL-1\n')
-export async function exportPackage(db: Store, password: string, recipient?: string) {
+export async function exportPackage(db: Store, password: string, selection?: Selection) {
+  if (selection) db = subset(db, selection)
   const manifest: Local = {
     format: 'anxinxia',
     version: 2,
     offline: 1,
-    scope: recipient ? 'delivery' : 'personal',
-    recipient,
+    scope: selection ? 'selection' : 'personal',
     exported_at: new Date().toISOString(),
     tabs: db.tabs,
     contacts: db.contacts,
@@ -109,7 +109,7 @@ export async function exportPackage(db: Store, password: string, recipient?: str
     })),
   }
   const packed = await packBackup(manifest, async (name) => decode64(db.files[name]), password, true)
-  const head = utf8.encode('ANX-LOCAL-1\n' + (recipient ? 'delivery/' + recipient : 'personal') + '\n')
+  const head = utf8.encode('ANX-LOCAL-1\n' + (selection ? 'selection' : 'personal') + '\n')
   const result = new Uint8Array(head.length + packed.length)
   result.set(head)
   result.set(packed, head.length)
@@ -128,14 +128,18 @@ export async function restore(bytes: Uint8Array, password: string) {
       !!m.offline !== local ||
       (local &&
         new TextDecoder().decode(bytes.slice(magic.length, end - 1)) !==
-          (m.scope === 'delivery' ? 'delivery/' + m.recipient : 'personal'))
+          (m.scope === 'delivery'
+            ? 'delivery/' + m.recipient
+            : m.scope === 'selection'
+              ? 'selection'
+              : 'personal'))
     )
       throw Error('本地包标记不匹配')
     const db = empty()
     db.folders = m.folders
     db.reminders = m.reminders
     if (local) {
-      db.contacts = m.contacts || []
+      if (m.contacts?.length) db.contacts = m.contacts
       db.tabs = m.tabs || []
     }
     for (const r of m.items) {

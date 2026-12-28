@@ -69,7 +69,7 @@ public final class Upload extends JobService {
         }
         byte[] bytes=stream.toByteArray();
         String prefix=new String(bytes,0,Math.min(96,bytes.length),StandardCharsets.ISO_8859_1);
-        if(!prefix.matches("(?s)^ANX-LOCAL-1\\n(personal|delivery/[0-9a-f-]{36})\\nPK\\x03\\x04.*"))throw new IOException();
+        if(!prefix.startsWith("ANX-LOCAL-1\npersonal\nPK\003\004"))throw new IOException();
         AtomicFile target=new AtomicFile(new File(c.getFilesDir(),hash(bytes)+".axb"));
         FileOutputStream out=target.startWrite();
         try{out.write(bytes);target.finishWrite(out);}catch(Exception e){target.failWrite(out);throw e;}
@@ -94,10 +94,14 @@ public final class Upload extends JobService {
         if(!personal)conn.setRequestProperty("X-SHA256",expected);
         conn.setFixedLengthStreamingMode(personal?0:file.length());
         try{
+            if(!personal&&Thread.currentThread().isInterrupted())throw new IOException();
             try(OutputStream out=conn.getOutputStream()){
                 if(!personal)try(InputStream in=new FileInputStream(file)){
                     byte[] b=new byte[65536];
-                    for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);
+                    for(int n;(n=in.read(b))!=-1;){
+                        if(Thread.currentThread().isInterrupted())throw new IOException();
+                        out.write(b,0,n);
+                    }
                 }
             }
             if(conn.getResponseCode()!=200)throw new IOException();
@@ -108,15 +112,27 @@ public final class Upload extends JobService {
         }finally{conn.disconnect();}
         prefs(c).edit().putLong(personal?"confirmed":"uploaded",System.currentTimeMillis()).apply();
     }
-    static void enable(Context c,boolean active){
+    static void plan(Context c,int day,int hour,int minute){
+        long now=System.currentTimeMillis();
+        long due=Timing.next(now,java.time.ZoneId.systemDefault(),day,hour,minute);
+        int jobId=prefs(c).getInt("scheduledJob",13)==12?13:12;
         JobScheduler manager=c.getSystemService(JobScheduler.class);
-        if(active){
-            JobInfo job=new JobInfo.Builder(12,new ComponentName(c,Upload.class))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPersisted(true)
-                .setPeriodic(7L*24*60*60*1000).build();
-            if(manager.schedule(job)!=JobScheduler.RESULT_SUCCESS)throw new IllegalStateException();
-        }else manager.cancel(12);
-        prefs(c).edit().putBoolean("weekly",active).apply();
+        JobInfo job=new JobInfo.Builder(jobId,new ComponentName(c,Upload.class))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPersisted(true)
+            .setMinimumLatency(due-now).build();
+        if(manager.schedule(job)!=JobScheduler.RESULT_SUCCESS)throw new IllegalStateException();
+        prefs(c).edit().putBoolean("weekly",true).putLong("due",due).putInt("day",day)
+            .putInt("hour",hour).putInt("minute",minute).putInt("scheduledJob",jobId).apply();
+    }
+    static void configurePlan(Context c,int day,int hour,int minute){
+        int previous=prefs(c).getInt("scheduledJob",0);
+        plan(c,day,hour,minute);
+        if(previous!=0)c.getSystemService(JobScheduler.class).cancel(previous);
+    }
+    static void stopPlan(Context c){
+        JobScheduler manager=c.getSystemService(JobScheduler.class);
+        prefs(c).edit().putBoolean("weekly",false).remove("due").apply();
+        manager.cancel(12);manager.cancel(13);
     }
     private void weekly()throws Exception{
         File staged=null;
@@ -138,16 +154,34 @@ public final class Upload extends JobService {
             File copy=new File(getCacheDir(),name+".axb");
             if(!tmp.renameTo(copy))throw new IOException();
             staged=copy;
-            if(prefs(this).getBoolean("weekly",false))send(this,copy,null);
+            if(!prefs(this).getBoolean("weekly",false)||!jobs.containsValue(Thread.currentThread()))throw new IOException();
+            send(this,copy,null);
         }finally{if(staged!=null)staged.delete();}
     }
     private final java.util.concurrent.ConcurrentMap<Integer,Thread> jobs=new java.util.concurrent.ConcurrentHashMap<>();
     @Override public boolean onStartJob(JobParameters p){
         Thread running=new Thread(()->{
             boolean retry=false;
-            if(p.getJobId()==12){
-                try{weekly();prefs(this).edit().putBoolean("failed",false).apply();}
-                catch(Exception e){retry=true;prefs(this).edit().putBoolean("failed",true).apply();}
+            if(p.getJobId()!=11){
+                SharedPreferences config=prefs(this);
+                int job=p.getJobId();
+                if(config.getBoolean("weekly",false)&&config.getInt("scheduledJob",0)==job){
+                    boolean ok=false;
+                    if(Timing.within(config.getLong("due",0),System.currentTimeMillis())){
+                        try{weekly();ok=true;}catch(Exception ignored){}
+                    }
+                    config.edit().putBoolean("failed",!ok).apply();
+                    Thread worker=Thread.currentThread();
+                    new android.os.Handler(getMainLooper()).post(()->{
+                        if(!jobs.remove(job,worker))return;
+                        if(config.getBoolean("weekly",false)&&config.getInt("scheduledJob",0)==job){
+                            try{plan(this,config.getInt("day",0),config.getInt("hour",9),config.getInt("minute",0));}
+                            catch(Exception e){stopPlan(this);config.edit().putBoolean("failed",true).apply();}
+                        }
+                        jobFinished(p,false);
+                    });
+                    return;
+                }
             }else for(File f:queue(this)){
                 if(Thread.currentThread()!=jobs.get(p.getJobId()))return;
                 try{send(this,f,null);if(!f.delete())retry=true;}
@@ -157,5 +191,5 @@ public final class Upload extends JobService {
         });
         jobs.put(p.getJobId(),running);running.start();return true;
     }
-    @Override public boolean onStopJob(JobParameters p){jobs.remove(p.getJobId());return true;}
+    @Override public boolean onStopJob(JobParameters p){Thread t=jobs.remove(p.getJobId());if(t!=null)t.interrupt();return true;}
 }

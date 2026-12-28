@@ -2,6 +2,7 @@ param(
  [string]$Platform = "$env:ANDROID_HOME/platforms/android-35",
  [string]$Tools = "$env:ANDROID_HOME/build-tools/35.0.0",
  [ValidateSet("vault","helper","all")][string]$Target = "all",
+ [string]$OutputDirectory = "$PSScriptRoot/out/0.2",
  [string]$Keystore,
  [string]$KeyAlias = "anxin"
 )
@@ -13,7 +14,7 @@ function Invoke-BuildTool {
 }
 $platformJar = (Resolve-Path "$Platform/android.jar").Path
 $Tools = (Resolve-Path $Tools).Path
-$out = (New-Item -ItemType Directory -Force "$PSScriptRoot/out").FullName
+$out = (New-Item -ItemType Directory -Force $OutputDirectory).FullName
 $work = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("anxin-build-"+[guid]::NewGuid()))).FullName
 try {
  if (!$Keystore) {
@@ -26,8 +27,8 @@ try {
    $keyPass="AX_SIGNING_PASSWORD"
    $tag="release"
  }
- foreach ($module in @("vault","helper")){
-   if ($Target -ne "all" -and $Target -ne $module) {continue}
+ foreach ($module in @("helper","vault")){
+   if ($Target -eq "helper" -and $module -eq "vault") {continue}
    $src="$PSScriptRoot/$module"
    $tmp=(New-Item -ItemType Directory "$work/$module").FullName
    New-Item -ItemType Directory "$tmp/classes" | Out-Null
@@ -37,7 +38,9 @@ try {
      try {Invoke-BuildTool npm.cmd run build:offline}
      finally {Pop-Location}
      Copy-Item -LiteralPath "$PSScriptRoot/../frontend/node_modules/@phosphor-icons/web/LICENSE" -Destination "$PSScriptRoot/../frontend/dist/offline/Phosphor-LICENSE.txt"
-     $extra=@("-A","$PSScriptRoot/../frontend/dist/offline")
+     Copy-Item -LiteralPath "$PSScriptRoot/../frontend/dist/offline" -Destination "$tmp/assets" -Recurse
+     Copy-Item -LiteralPath "$out/anxin-helper-$tag.apk" -Destination "$tmp/assets/helper.apk"
+     $extra=@("-A","$tmp/assets")
    }
    Invoke-BuildTool "$Tools/aapt2.exe" compile --dir "$PSScriptRoot/vault/res" -o "$tmp/res.zip"
    Invoke-BuildTool "$Tools/aapt2.exe" link -o "$tmp/app.apk" --manifest "$src/AndroidManifest.xml" -I $platformJar @extra "$tmp/res.zip"

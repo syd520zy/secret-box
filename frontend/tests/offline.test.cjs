@@ -6,6 +6,47 @@ const m = load('offline/model'),
   backup = load('src/utils/backup-format')
 const fake = 'fixture-sensitive-marker',
   pass = 'sample-backup-88'
+test('Legacy contact metadata stays in the personal archive, never in a new selection', async () => {
+  const db = m.empty(),
+    row = m.item('card')
+  row.title = 'Old account'
+  row.data.bank = 'Bank'
+  db.items.push(row)
+  db.contacts = [
+    { name: 'Legacy', email: 'test@example.invalid', id: 'legacy-contact', grants: { [row.key]: ['bank'] } },
+  ]
+  const personal = await s.exportPackage(db, pass)
+  const restored = await s.restore(personal, pass)
+  assert.deepEqual(restored.db.contacts, db.contacts)
+  const chosen = await s.exportPackage(restored.db, pass, { grants: { [row.key]: ['bank'] } })
+  assert.equal((await s.restore(chosen, pass)).db.contacts, undefined)
+  const swapped = Buffer.concat([
+    Buffer.from('ANX-LOCAL-1\nselection\n'),
+    personal.slice('ANX-LOCAL-1\npersonal\n'.length),
+  ])
+  await assert.rejects(() => s.restore(swapped, pass), /标记/)
+})
+test('Earlier encrypted delivery archives still open read-only', async () => {
+  const recipient = crypto.randomUUID()
+  const payload = await backup.packBackup(
+    {
+      format: 'anxinxia',
+      version: 2,
+      offline: 1,
+      scope: 'delivery',
+      recipient,
+      items: [],
+      reminders: [],
+      folders: [],
+      exported_at: new Date().toISOString(),
+    },
+    () => {},
+    pass,
+    true,
+  )
+  const bytes = Buffer.concat([Buffer.from('ANX-LOCAL-1\ndelivery/' + recipient + '\n'), payload])
+  assert.equal((await s.restore(bytes, pass)).scope, 'delivery')
+})
 test('Wallet re-entry is exact and never includes the marker in an error', () => {
   assert.throws(
     () => m.verifySeed(fake, fake + ' '),
@@ -88,12 +129,17 @@ test('Delivery is an allowlist, no credentials or transitively linked data even 
     if (kind === 'contract') r.deleted_at = new Date().toISOString()
     db.items.push(r)
   }
-  const out = m.delivery(db, c)
+  const out = m.subset(db, c)
   assert.equal(out.items.length, 1)
   assert.equal(JSON.stringify(out).includes(fake), false)
-  const bytes = await s.exportPackage(out, pass, c.id)
-  assert.equal((await s.restore(bytes, pass)).recipient, c.id)
-  bytes[23] ^= 1
+  const bytes = await s.exportPackage(db, pass, c)
+  const opened = await s.restore(bytes, pass)
+  assert.equal(opened.recipient, undefined)
+  assert.equal(opened.scope, 'selection')
+  assert.deepEqual(opened.db.items[0].data, { bank: 'safe' })
+  assert.equal(opened.db.contacts, undefined)
+  assert.equal(JSON.stringify(opened).includes(c.email), false)
+  bytes[13] ^= 1
   await assert.rejects(() => s.restore(bytes, pass))
 })
 test('Reverse links, real completion date, advance window and fixed monthly clamping', () => {

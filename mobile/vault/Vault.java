@@ -75,6 +75,11 @@ public final class Vault extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==42){
+            if(getPackageManager().canRequestPackageInstalls())install();
+            else toast("未授权安装，离线功能不受影响");
+            return;
+        }
         picking=false;
         if(SystemClock.elapsedRealtime()-leftAt>300000L){clearPending();lock();return;}
         Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
@@ -115,7 +120,40 @@ public final class Vault extends Activity {
     @Override protected void onDestroy(){clearPending();view.destroy();super.onDestroy();}
     private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
     private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
+    private void install(){
+        try{
+            if(!getPackageManager().canRequestPackageInstalls()){
+                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:"+getPackageName())),42);
+                return;
+            }
+            BundledPlugin.prepare(this);
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(BundledPlugin.URI,BundledPlugin.MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        }catch(Exception e){toast("助手签名校验失败或系统不支持安装");}
+    }
     private final class Local {
+        @JavascriptInterface public void plugin(String section){
+            runOnUiThread(()->{
+                if("install".equals(section)){
+                    new AlertDialog.Builder(Vault.this).setTitle("安装备份助手")
+                        .setMessage("助手具有独立的联网权限。安装后默认不上传，需另行授权加密快照。系统可能要求允许本次安装，安装后可在系统设置关闭该权限。")
+                        .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->install()).show();
+                    return;
+                }
+                if(!hasHelper()){toast("请安装同签名备份助手");return;}
+                String screen="family".equals(section)?"Family":"Courier";
+                // Do not pass any record, key, URI or WebView state across the app boundary.
+                view.evaluateJavascript("window.lockVault?.()",ignored->{
+                    try{startActivity(new Intent().setClassName(BundledPlugin.PACKAGE,BundledPlugin.PACKAGE+"."+screen));}
+                    catch(Exception e){toast("无法启动助手，请检查版本");}
+                });
+            });
+        }
+        @JavascriptInterface public boolean hasHelper(){
+            return getPackageManager().checkSignatures(getPackageName(),"cn.anxin.courier")
+                == android.content.pm.PackageManager.SIGNATURE_MATCH;
+        }
         @JavascriptInterface public boolean stage(String data){
             android.util.AtomicFile file=new android.util.AtomicFile(new File(getNoBackupFilesDir(),"weekly.axb"));
             if(data.isEmpty()){file.delete();return !file.getBaseFile().exists();}

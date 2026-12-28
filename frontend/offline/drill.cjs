@@ -26,7 +26,7 @@ async function drill() {
     input = fs.readFileSync(0)
   const pass = 'fictional-delivery-fixture'
   if (process.argv[2] === 'export') {
-    const c = { id: input.toString(), grants: {} }
+    const c = { grants: {} }
     const db = m.empty(),
       r = m.item('card'),
       w = m.item('wallet')
@@ -39,13 +39,13 @@ async function drill() {
     c.grants[r.key] = ['bank']
     c.grants[w.key] = ['seed']
     const full = await s.exportPackage(db, 'different-private-fixture')
-    const transfer = await s.exportPackage(m.delivery(db, c), pass, c.id)
+    const transfer = await s.exportPackage(db, pass, c)
     process.stdout.write(
       JSON.stringify([full, transfer].map((bytes) => Buffer.from(bytes).toString('base64'))),
     )
   } else {
     const { scope, db } = await s.restore(input, pass)
-    assert.equal(scope, 'delivery')
+    assert.equal(scope, 'selection')
     assert.equal(db.items.length, 1)
     assert.deepEqual(db.items[0].data, { bank: 'approved' })
     assert.deepEqual(db.items[0].links, [])

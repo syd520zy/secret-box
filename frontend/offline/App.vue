@@ -11,7 +11,6 @@ import {
   links,
   item,
   allowed,
-  delivery,
   deadline,
   plus,
   today,
@@ -20,7 +19,7 @@ import {
   type Store,
   type Kind,
   type RecordItem,
-  type Contact,
+  type Selection,
   type Reminder,
 } from './model'
 import {
@@ -43,6 +42,11 @@ import { generatePassword, passwordGroups } from '../src/utils/credentials'
 declare const __ICONS__: Record<string, string>
 const icons = __ICONS__
 const bridge = (window as any).Offline
+const pluginReady = ref(Boolean(bridge?.hasHelper?.()))
+function navigate(p: string) {
+  if (p === '助手') bridge?.plugin('backup')
+  else go(p)
+}
 const db = shallowRef<Store>(),
   snap = shallowRef<Snapshot>(),
   page = ref('资料'),
@@ -66,7 +70,7 @@ const kind = ref<Kind>(),
   tab = ref('')
 const current = ref(''),
   draft = ref<RecordItem>(),
-  contact = ref<Contact>(),
+  selection = ref<Selection>(),
   rem = ref<Reminder>(),
   done = ref<Reminder>(),
   when = ref('')
@@ -124,7 +128,7 @@ const filters = computed(() =>
         ]
       : [],
 )
-const preview = computed(() => (contact.value ? db.value!.items.filter((x) => allowed(x).length) : []))
+const preview = computed(() => (selection.value ? db.value!.items.filter((x) => allowed(x).length) : []))
 const protectedRow = (r: RecordItem) =>
   r.category === 'wallet' ||
   r.category === 'vps' ||
@@ -145,9 +149,20 @@ function confirmTask(r: Reminder) {
   done.value = r
   when.value = today()
 }
-function review(c: Contact) {
-  go('导出')
-  contact.value = c
+function selectFields() {
+  go('选择字段')
+  selection.value = { grants: {} }
+}
+function review() {
+  if (
+    !selection.value ||
+    !preview.value.some((r) => allowed(r).some((f) => selection.value!.grants[r.key]?.includes(f.key)))
+  ) {
+    error.value = '请至少选择一个字段'
+    return
+  }
+  error.value = ''
+  page.value = '导出'
 }
 function cancelAuth() {
   auth.value = verifyPass.value = error.value = ''
@@ -175,7 +190,7 @@ function go(p = '资料') {
   error.value = notice.value = ''
   page.value = p
   draft.value = undefined
-  contact.value = undefined
+  selection.value = undefined
   rem.value = done.value = undefined
   current.value = ''
   tab.value = ''
@@ -216,6 +231,7 @@ async function run(fn: () => Promise<void>) {
   }
 }
 function updateNotifications() {
+  pluginReady.value = Boolean(bridge?.hasHelper?.())
   if (!bridge || !db.value || readOnly.value) return
   const dates = schedule.value
     .map((r) => +new Date(plus(r.event_date, -r.advance_days) + 'T' + (r.time || '09:00')))
@@ -235,7 +251,7 @@ async function autoStage(db: Store, s: Session, automation: Snapshot['automation
   }
 }
 function weekly(enable: boolean) {
-  ask(enable ? '授权同签名助手每周读取个人加密快照' : '停止生成快照并移除本机待上传副本', async () => {
+  ask(enable ? '授权同签名助手读取加密快照' : '停止生成快照并移除本机待上传副本', async () => {
     const s = session!,
       id = epoch
     let envelope
@@ -267,7 +283,7 @@ function weekly(enable: boolean) {
     snap.value = next
     ensure(id)
     reset()
-    notice.value = enable ? '已生成快照，请到助手启用每周上传' : '已关闭，远端副本不受影响'
+    notice.value = enable ? '已生成快照，请到助手设置定时同步' : '已关闭，远端副本不受影响'
   })
 }
 async function save(next: Store) {
@@ -314,7 +330,7 @@ async function start() {
     if (!file.value || file.value.size > MAX * 2) throw Error('请选择 64 MiB 以内的加密包')
     const result = await restore(new Uint8Array(await file.value.arrayBuffer()), backupPass.value)
     ensure(id)
-    if (result.scope === 'delivery' || snap.value) {
+    if (result.scope !== 'personal' || snap.value) {
       const reader = await create(backupPass.value)
       ensure(id)
       readerProof = reader.header
@@ -460,7 +476,6 @@ async function change(row: RecordItem, remove = false) {
     if (index < 0) next.items.unshift(r)
     else next.items[index] = r
   }
-  if (remove || r.archived_at || r.deleted_at) for (const c of next.contacts) delete c.grants[r.key]
   const used = new Set(next.items.flatMap((x) => x.files.map((f) => f.entry)))
   for (const k in next.files) if (!used.has(k)) delete next.files[k]
   await save(next)
@@ -524,8 +539,8 @@ function writeFile(name: string, bytes: Uint8Array) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
-function exportFile(c?: Contact) {
-  ask(c ? '生成独立传承包' : '导出个人完整备份', async () => {
+function exportFile(c?: Selection) {
+  ask(c ? '导出选定字段' : '导出个人完整备份', async () => {
     if (check.value !== backupPass.value || backupPass.value.length < 12)
       throw Error('请两次输入相同的独立口令，至少 12 位')
     const id = epoch
@@ -535,29 +550,14 @@ function exportFile(c?: Contact) {
       same = true
     } catch {}
     if (same) throw Error('请使用不同于主密码的口令')
-    const bytes = await exportPackage(c ? delivery(db.value!, c) : db.value!, backupPass.value, c?.id)
+    const bytes = await exportPackage(db.value!, backupPass.value, c)
     ensure(id)
-    writeFile((c ? 'delivery-' + c.id : 'personal') + '-' + Date.now() + '.axb', bytes)
+    writeFile((c ? 'selection' : 'personal') + '-' + Date.now() + '.axb', bytes)
     reset()
     notice.value = '文件已生成并通过解密校验，请确认保存位置'
   })
 }
-function openContact(c?: Contact) {
-  go('传承')
-  contact.value = c ? clone(c) : { name: '', email: '', id: crypto.randomUUID(), grants: {} }
-}
-async function saveContact(c: Contact, remove = false) {
-  const next = clone(db.value!)
-  if (!remove) {
-    if (!c.name.trim() || !/^\S+@[^@\s]+\.[^@\s]+$/.test(c.email)) throw Error('请填写姓名和有效邮箱')
-    delivery(next, c)
-  }
-  next.contacts = next.contacts.filter((x) => x.id !== c.id)
-  if (!remove) next.contacts.push(clone(c))
-  await save(next)
-  go('传承')
-}
-function grant(c: Contact, key: string, field: string, on: boolean) {
+function grant(c: Selection, key: string, field: string, on: boolean) {
   const set = new Set(c.grants[key] || [])
   if (on) set.add(field)
   else set.delete(field)
@@ -623,15 +623,17 @@ onMounted(() => {
       <form @submit.prevent="run(start)" autocomplete="off">
         <template v-if="mode === '打开资料包'">
           <label
-            >选择个人备份或传承包<input
+            >选择个人备份或只读资料包<input
               type="file"
               @change="file = ($event.target as HTMLInputElement).files?.[0]"
           /></label>
           <label>资料包独立口令<input type="password" v-model="backupPass" /></label>
-          <p>{{ snap ? '只读打开，不覆盖现有资料。' : '个人备份将导入新资料库，传承包可直接只读打开。' }}</p>
+          <p>
+            {{ snap ? '只读打开，不覆盖现有资料。' : '个人备份将导入新资料库，只读资料包无需创建新库。' }}
+          </p>
         </template>
         <label v-if="mode === '登录' || !snap"
-          >{{ snap ? '主密码' : mode === '登录' ? '新主密码' : '新主密码（传承包留空）'
+          >{{ snap ? '主密码' : mode === '登录' ? '新主密码' : '新主密码（只读资料包留空）'
           }}<input type="password" v-model="pass" autocomplete="off"
         /></label>
         <template v-if="!snap"
@@ -654,7 +656,7 @@ onMounted(() => {
       </form>
       <button v-if="bridge && snap && mode === '登录'" @click="bridge.biometric('')">生物识别解锁</button>
       <button @click="switchMode">
-        {{ mode === '登录' ? '从备份恢复或打开传承包' : '返回' }}
+        {{ mode === '登录' ? '从备份恢复或打开只读资料包' : '返回' }}
       </button>
     </section>
     <template v-if="db">
@@ -908,46 +910,37 @@ onMounted(() => {
           >
         </div>
       </section>
-      <section v-if="page === '传承' && !readOnly">
-        <h1>传承管理<button v-if="!contact" @click="openContact()">＋ 联系人</button></h1>
+      <section v-if="page === '选择字段' && selection && !readOnly">
+        <button @click="go('我的')">‹ 返回</button>
+        <h1>导出部分资料</h1>
         <p>
-          按人选择字段，名称随资料交付。钱包、密码、附件和关联资料不会自动加入。更改授权后需更新已上传包，移除联系人前先在服务端撤销。
+          勾选需要的字段，资料名称会随选中字段一起导出。钱包、账号密码、交易所、私密笔记、附件和关联资料均不包含在内。
         </p>
-        <template v-if="contact">
-          <label>联系人<input v-model="contact.name" maxlength="80" /></label
-          ><label
-            >接收邮箱<input
-              type="email"
-              maxlength="240"
-              v-model="contact.email"
-              :readonly="db.contacts.some((x) => x.id === contact!.id)"
-          /></label>
-          <div class="panel" v-for="r in preview">
-            <strong>{{ r.title }}</strong>
-            <label class="check" v-for="f in allowed(r)"
-              ><input
-                type="checkbox"
-                :checked="contact.grants[r.key]?.includes(f.key)"
-                @change="grant(contact!, r.key, f.key, ($event.target as HTMLInputElement).checked)"
-              />{{ f.label }} · {{ r.data[f.key] }}</label
-            >
-          </div>
-          <p v-if="!preview.length">请先录入有可交付字段的资料，如保单、银行卡或合同。</p>
-          <button @click="run(() => saveContact(contact!))">保存授权</button
-          ><button @click="go('传承')">取消</button>
-        </template>
-        <template v-else>
-          <div v-for="c in db.contacts" class="panel">
-            <strong>{{ c.name }}</strong>
-            <p>{{ c.email }}</p>
-            <small>交付编号 {{ c.id }}</small> <button @click="openContact(c)">编辑</button
-            ><button @click="ask('移除本机联系人', () => saveContact(c, true))">移除</button>
-            <button @click="review(c)">预览并导出</button>
-          </div>
-        </template>
+        <div class="panel" v-for="r in preview" :key="r.key">
+          <strong>{{ r.title }}</strong>
+          <label class="check" v-for="f in allowed(r)" :key="f.key">
+            <input
+              type="checkbox"
+              :checked="selection.grants[r.key]?.includes(f.key)"
+              @change="grant(selection!, r.key, f.key, ($event.target as HTMLInputElement).checked)"
+            />{{ f.label }} · {{ r.data[f.key] }}
+          </label>
+        </div>
+        <p v-if="!preview.length">暂时没有可导出字段，可先录入保单、银行卡或合同。</p>
+        <button v-else class="primary" @click="review">预览选择</button>
       </section>
       <section v-if="page === '我的'">
         <h1>设备与备份</h1>
+        <div v-if="bridge" class="panel">
+          <strong>插件 · 备份助手</strong>
+          <p v-if="!pluginReady">可选安装。只有助手可联网，未安装时所有本地功能照常使用。</p>
+          <button v-if="!pluginReady" @click="bridge.plugin('install')">安装内置插件</button>
+          <template v-else>
+            <p>打开助手会锁定资料库。仅在授权后读取加密快照。</p>
+            <button @click="bridge.plugin('backup')">同步与备份</button>
+            <button @click="bridge.plugin('family')">家庭传承</button>
+          </template>
+        </div>
         <div class="panel">
           <strong>本地加密资料库</strong>
           <p>共 {{ db.items.length }} 条资料 · 闲置 5 分钟锁定</p>
@@ -960,10 +953,11 @@ onMounted(() => {
           >
         </div>
         <div class="panel">
-          <strong>每周备份</strong>
-          <p>请定期导出最新快照。可保存到本地或网盘，再由独立助手上传。锁定后可打开资料包校验。</p>
+          <strong>备份与导出</strong>
+          <p>完整备份用于换机恢复。部分资料可单独导出为只读加密包，打开时无需账号或网络。</p>
           <button @click="go('导出')">导出个人完整备份</button>
-          <template v-if="bridge">
+          <button @click="selectFields">导出部分资料</button>
+          <template v-if="bridge && (snap?.automation || pluginReady)">
             <p>
               可选自动备份会把专用备份口令加密保存在本机，每次保存时生成快照。仅同签名助手能读取此密文包，包含钱包。请另存独立口令。
             </p>
@@ -972,22 +966,23 @@ onMounted(() => {
               <label>确认备份口令<input type="password" v-model="check" /></label
             ></template>
             <button :disabled="busy" @click="weekly(!snap?.automation)">
-              {{ snap?.automation ? '停用自动快照' : '启用每周备份快照' }}
+              {{ snap?.automation ? '停用自动快照' : '授权读取加密快照' }}
             </button>
           </template>
         </div>
       </section>
       <section v-if="page === '导出'">
-        <h1>{{ contact ? '交付给 ' + contact.name : '个人完整备份' }}</h1>
-        <template v-if="contact"
+        <h1>{{ selection ? '只读资料包' : '个人完整备份' }}</h1>
+        <button v-if="selection" @click="page = '选择字段'">‹ 修改选择</button>
+        <template v-if="selection"
           ><div
             class="panel"
             v-for="r in preview.filter((x) =>
-              allowed(x).some((f) => contact!.grants[x.key]?.includes(f.key)),
+              allowed(x).some((f) => selection!.grants[x.key]?.includes(f.key)),
             )"
           >
             <strong>{{ r.title }}</strong>
-            <p v-for="f in allowed(r).filter((f) => contact!.grants[r.key]?.includes(f.key))">
+            <p v-for="f in allowed(r).filter((f) => selection!.grants[r.key]?.includes(f.key))">
               {{ f.label }} · {{ r.data[f.key] }}
             </p>
           </div></template
@@ -998,12 +993,16 @@ onMounted(() => {
           >独立口令（至少 12 位）<input type="password" autocomplete="new-password" v-model="backupPass"
         /></label>
         <label>再次输入<input type="password" autocomplete="new-password" v-model="check" /></label>
-        <button class="primary" :disabled="busy" @click="exportFile(contact)">生成并校验加密包</button>
+        <button class="primary" :disabled="busy" @click="exportFile(selection)">生成并校验加密包</button>
       </section>
       <nav v-if="page !== '编辑'">
         <button
-          v-for="p in readOnly ? ['资料', '提醒'] : ['资料', '提醒', '传承', '我的']"
-          @click="go(p)"
+          v-for="p in readOnly
+            ? ['资料', '提醒']
+            : pluginReady
+              ? ['资料', '提醒', '助手', '我的']
+              : ['资料', '提醒', '我的']"
+          @click="navigate(p)"
           :class="{ sel: page === p }"
         >
           {{ p }}

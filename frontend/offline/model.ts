@@ -140,11 +140,12 @@ export type Store = {
   tabs: string[]
   reminders: Reminder[]
   folders: BackupManifest['folders']
-  contacts: Contact[]
+  // Preserve legacy metadata only inside old encrypted personal archives.
+  contacts?: unknown[]
 }
-export type Contact = { id: string; name: string; email: string; grants: Record<string, string[]> }
+export type Selection = { grants: Record<string, string[]> }
 export function empty(): Store {
-  return { items: [], files: {}, tabs: ['Gmail', 'Apple ID'], reminders: [], folders: [], contacts: [] }
+  return { items: [], files: {}, tabs: ['Gmail', 'Apple ID'], reminders: [], folders: [] }
 }
 export function item(category: Kind): RecordItem {
   const now = new Date().toISOString()
@@ -290,17 +291,17 @@ export function allowed(row: RecordItem) {
     (f) => grantable.has(f.key) && row.data[f.key] && !secret(row.category, f.key),
   )
 }
-export function delivery(db: Store, contact: Contact) {
+export function subset(db: Store, selection: Selection) {
   const out = empty()
   out.tabs = []
   for (const row of db.items) {
-    const selected = allowed(row).filter((f) => contact.grants[row.key]?.includes(f.key))
+    const selected = allowed(row).filter((f) => selection.grants[row.key]?.includes(f.key))
     if (!selected.length) continue
     const copy = item(row.category)
     copy.title = row.title
     for (const f of selected) copy.data[f.key] = row.data[f.key]
     out.items.push(copy)
   }
-  if (!out.items.length) throw Error('请勾选至少一个可交付字段')
+  if (!out.items.length) throw Error('请勾选至少一个可导出字段')
   return out
 }
