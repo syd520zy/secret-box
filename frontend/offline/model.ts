@@ -113,6 +113,7 @@ export function schema(kind: Kind): Field[] {
 }
 export function secret(kind: Kind, key: string) {
   return (
+    (kind === 'note' && (key === 'content' || key === 'notes')) ||
     isSensitive(kind, key) ||
     isSensitive(kind === 'exchange' ? 'account' : kind, key) ||
     schema(kind).some((f) => f.key === key && f.type === 'password')
@@ -198,6 +199,26 @@ export function links(rows: RecordItem[], row: RecordItem) {
 }
 export function today(d = new Date()) {
   return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+}
+export function calendarFile(start: number, due: string, now = Date.now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) throw Error('请检查截止日期')
+  const stamp = (t: number) => new Date(t).toISOString().replace(/[-:]|\.\d{3}/g, '')
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Anxin//CN',
+    'BEGIN:VEVENT',
+    'UID:' + crypto.randomUUID(),
+    'DTSTAMP:' + stamp(now),
+    'DTSTART:' + stamp(start),
+    'DTEND:' + stamp(start + 900000),
+    'SUMMARY:安心匣待办',
+    'DESCRIPTION:请解锁查看事项，截止 ' + due,
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ]
+  return new TextEncoder().encode(lines.join('\r\n'))
 }
 export function plus(date: string, n: number) {
   const t = new Date(date + 'T00:00Z')

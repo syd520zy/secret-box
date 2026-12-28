@@ -67,8 +67,8 @@ async function ensureCsrf(url:string,method='GET'){
   if(method==='GET'||csrfToken||url.startsWith('/api/auth/')||url.endsWith('/mfa/login')||!getUser())return;
   await request({url:'/api/v2/security/status',method:'GET'});
 }
-export interface DraftAttachment { name: string; content_type: string; base64: string }
-export interface IntakeDraft { category: Category; title: string; data: Record<string,string>; source: string; warnings: string[]; attachments: DraftAttachment[] }
+import type { DraftAttachment, IntakeDraft } from './utils/extraction'
+export type { DraftAttachment, IntakeDraft } from './utils/extraction'
 export interface IntakeResult { records: IntakeDraft[]; warnings: string[] }
 
 async function sendForm<T>(url:string,form:FormData):Promise<T> {

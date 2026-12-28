@@ -10,6 +10,8 @@ import android.security.keystore.*;
 import android.util.Base64;
 import android.view.*;
 import android.webkit.*;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.*;
 import java.security.KeyStore;
@@ -19,6 +21,9 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class Vault extends Activity {
     private static final String HOME="https://vault.invalid/index.html";
     private WebView view;
+    private TextView splash;
+    private boolean started;
+    private final Runnable timeout=()->startupFailed("AX-START");
     private ValueCallback<Uri[]> selection;
     private byte[] output;
     private boolean picking;
@@ -27,11 +32,32 @@ public final class Vault extends Activity {
     private final Local local=new Local();
     private long leftAt;
     private CancellationSignal prompt;
+    private volatile String sharedText;
+    private final Runnable expireText=()->sharedText=null;
+    private void receiveText(Intent intent){
+        if(!Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType()))return;
+        try {
+            String text=intent.getStringExtra(Intent.EXTRA_TEXT);
+            if(text==null || text.isEmpty() || text.length()>100000){
+                toast("仅可接收 10 万字以内的纯文字");return;
+            }
+            sharedText=text;
+            view.removeCallbacks(expireText);
+            view.postDelayed(expireText,300000);
+            if(started)view.evaluateJavascript("window.sharedTextReady?.()",null);
+        }catch(RuntimeException e){toast("无法读取分享的文字");}
+        finally {setIntent(new Intent(this,Vault.class));}
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        receiveText(intent);
+    }
     private void toast(String msg){ runOnUiThread(()->Toast.makeText(this,msg,Toast.LENGTH_LONG).show()); }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         view=new WebView(this);
+        if(saved==null)receiveText(getIntent());
         view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings s=view.getSettings();
         s.setJavaScriptEnabled(true);
@@ -44,14 +70,7 @@ public final class Vault extends Activity {
         view.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
-                Uri u=r.getUrl();
-                String path=u.getPath();
-                if("https".equals(u.getScheme())&&"vault.invalid".equals(u.getAuthority())&&path!=null&&path.matches("/(index[.]html|assets/[a-zA-Z0-9_-]+[.](js|css))")){
-                    try{
-                        String type=path.endsWith(".html")?"text/html":path.endsWith(".js")?"application/javascript":"text/css";
-                        return new WebResourceResponse(type,"UTF-8",getAssets().open(path.substring(1)));
-                    }catch(IOException ignored){}
-                }
+                // No external resources are needed, including for first paint.
                 return new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
             }
         });
@@ -64,8 +83,31 @@ public final class Vault extends Activity {
             }
         });
         view.addJavascriptInterface(local,"Offline");
-        setContentView(view);
-        view.loadUrl(HOME);
+        FrameLayout root=new FrameLayout(this);
+        root.addView(view);
+        splash=new TextView(this);
+        splash.setBackgroundColor(0xfff6f5ef);
+        splash.setTextColor(0xff306049);
+        splash.setGravity(Gravity.CENTER);
+        splash.setTextSize(17);
+        splash.setText("安心匣\n正在打开本地资料库…");
+        root.addView(splash);
+        setContentView(root);
+        try(InputStream in=getAssets().open("index.html");ByteArrayOutputStream html=new ByteArrayOutputStream()){
+            byte[] chunk=new byte[16384];
+            for(int n;(n=in.read(chunk))!=-1;)html.write(chunk,0,n);
+            // Retain the original secure IndexedDB origin without navigating to a network URL.
+            view.postDelayed(timeout,15000);
+            view.loadDataWithBaseURL(HOME,html.toString("UTF-8"),"text/html","UTF-8",HOME);
+        }catch(IOException e){startupFailed("AX-ASSET");}
+    }
+    private void startupFailed(String code){
+        if(started||isFinishing()||isDestroyed())return;
+        view.removeCallbacks(timeout);
+        android.content.pm.PackageInfo w=WebView.getCurrentWebViewPackage();
+        splash.setText("未能打开离线界面\n"+code+" · WebView "+(w==null?"不可用":w.versionName)+
+            "\n请更新系统 WebView，保留应用数据\n\n轻触重试");
+        splash.setOnClickListener(v->recreate());
     }
     private void choose(Intent i,int request){
         picking=true;leftAt=SystemClock.elapsedRealtime();
@@ -113,7 +155,7 @@ public final class Vault extends Activity {
     }
     private void lock(){
         if(prompt!=null)prompt.cancel();
-        view.evaluateJavascript("window.lockVault?.()",null);
+        if(started)view.evaluateJavascript("window.lockVault?.()",null);
     }
     @Override protected void onStop(){
         super.onStop();
@@ -121,7 +163,7 @@ public final class Vault extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
-        if(view!=null){
+        if(view!=null&&started){
             view.evaluateJavascript("void 0",ignored->view.setVisibility(View.VISIBLE));
             view.evaluateJavascript("window.refreshPermission?.()",null);
             if(recoverAfterInstall&&local.hasHelper()){
@@ -135,7 +177,7 @@ public final class Vault extends Activity {
         view.evaluateJavascript("window.refreshPermission?.()",null);
     }
     @Override public void onBackPressed(){lock();}
-    @Override protected void onDestroy(){clearPending();incoming.close();view.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){sharedText=null;view.removeCallbacks(expireText);view.removeCallbacks(timeout);clearPending();incoming.close();view.destroy();super.onDestroy();}
     private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
     private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
     private void install(){
@@ -151,6 +193,18 @@ public final class Vault extends Activity {
         }catch(Exception e){recoverAfterInstall=false;toast("助手签名校验失败或系统不支持安装");}
     }
     private final class Local {
+        @JavascriptInterface public boolean hasText(){return sharedText!=null;}
+        @JavascriptInterface public String takeText(){String text=sharedText;sharedText=null;return text==null?"":text;}
+        @JavascriptInterface public void discardText(){sharedText=null;}
+        @JavascriptInterface public void pageReady(){
+            runOnUiThread(()->{
+                if(started||isDestroyed())return;
+                started=true;
+                view.removeCallbacks(timeout);
+                splash.setVisibility(View.GONE);
+                view.setVisibility(View.VISIBLE);
+            });
+        }
         @JavascriptInterface public int recoverySize(){return incoming.size();}
         @JavascriptInterface public String recoveryChunk(){return incoming.read();}
         @JavascriptInterface public void endRecovery(){incoming.close();}
@@ -205,8 +259,9 @@ public final class Vault extends Activity {
         @JavascriptInterface public void write(String name,String bytes){
             runOnUiThread(()->{
                 output=decode(bytes);
-                choose(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,new File(name).getName()),2);
+                    String mime=name.matches("reminder-[0-9]+[.]ics")?"text/calendar":"application/octet-stream";
+                    choose(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(mime).putExtra(Intent.EXTRA_TITLE,new File(name).getName()),2);
             });
         }
         @JavascriptInterface public void disableBio(){runOnUiThread(()->{

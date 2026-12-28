@@ -1,7 +1,9 @@
 param(
  [string]$Tools="$env:ANDROID_HOME/build-tools/35.0.0",
- [string]$OutputDirectory="$PSScriptRoot/out/0.3",
- [ValidateSet("test","release")][string]$Tag="test"
+ [string]$OutputDirectory="$PSScriptRoot/out/0.3.2",
+ [ValidateSet("test","release")][string]$Tag="test",
+ [ValidatePattern('^emulator-[0-9]+$')][string]$Emulator,
+ [string]$Adb="adb.exe"
 )
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -15,22 +17,63 @@ function Get-VerifiedSigner([string]$path){
 $vault="$OutputDirectory/anxin-vault-$Tag.apk"
 $helper="$OutputDirectory/anxin-helper-$Tag.apk"
 if ((Get-VerifiedSigner $vault) -ne (Get-VerifiedSigner $helper)) {throw "Different APK signers"}
+$vaultTree=& "$Tools/aapt.exe" dump xmltree $vault AndroidManifest.xml
+if ($LASTEXITCODE -or !($vaultTree -match 'android:icon.*=@0x') -or !($vaultTree -match 'android.intent.action.SEND') -or ($vaultTree -match 'android:debuggable.*0xffffffff')){throw "Incorrect launcher or text sharing manifest"}
+$badge=& "$Tools/aapt.exe" dump badging $vault
+$expectedLabel=-join ([char[]]@(0x5b89,0x5fc3,0x5323))
+if ($LASTEXITCODE -or !($badge -contains "application-label:'$expectedLabel'")) {throw "Incorrect app name"}
+Write-Output "PASS: vault launcher icon, label and text sharing"
 $manifest=& "$Tools/aapt.exe" dump permissions $vault
 if ($LASTEXITCODE -or ($manifest -match 'INTERNET|ACCESS_NETWORK_STATE') -or !($manifest -match 'REQUEST_INSTALL_PACKAGES')) {throw "Incorrect vault permissions"}
 $other=& "$Tools/aapt.exe" dump permissions $helper
 if ($LASTEXITCODE -or !($other -match 'INTERNET') -or !($other -match 'READ_SNAPSHOT')) {throw "Incorrect helper permissions"}
 if (!($other -match 'android\.permission\.USE_BIOMETRIC')) {throw "Missing helper check-in permission"}
-if ($Tag -eq 'test' -and (!($manifest -match 'cn\.anxin\.local\.trial03\.READ_SNAPSHOT') -or !($other -match 'cn\.anxin\.local\.trial03\.READ_SNAPSHOT'))) {throw "Trial conflicts with previous release"}
+if ($Tag -eq 'test' -and (!($manifest -match 'cn\.anxin\.local\.trial032\.READ_SNAPSHOT') -or !($other -match 'cn\.anxin\.local\.trial032\.READ_SNAPSHOT'))) {throw "Trial conflicts with previous release"}
 $tree=& "$Tools/aapt.exe" dump xmltree $helper AndroidManifest.xml
 if ($LASTEXITCODE -or !($tree -match 'courier.*\.recovered') -or !($tree -match '\.Recovery"')) {throw "Missing native restore entry points"}
 $archive=[IO.Compression.ZipFile]::OpenRead($vault)
 try {
+ $reader=[IO.StreamReader]::new($archive.GetEntry("assets/index.html").Open(),[Text.Encoding]::UTF8)
+ try {$page=$reader.ReadToEnd()} finally {$reader.Dispose()}
+ $modules=[regex]::Matches($page,'(?s)<script type="module">(.+?)</script>')
+ if($modules.Count -ne 1 -or $page -match '<script[^>]*\bsrc\s*=|<link[^>]*\bhref\s*=' -or
+    !$page.Contains("connect-src 'none'") -or !$page.Contains('<style>') -or !$page.Contains('pageReady')){
+   throw "Offline WebView must start with one self-contained document"
+ }
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try {
+   $digest=[Convert]::ToBase64String($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($modules[0].Groups[1].Value)))
+   if(!$page.Contains("script-src 'sha256-$digest'")){throw "Inline script blocked by content security policy"}
+ } finally {$hash.Dispose()}
+ Write-Output "PASS: self-contained WebView entry and matching script digest"
  $stream=$archive.GetEntry("assets/helper.apk").Open()
  try {
    if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $helper).Hash){throw "Embedded plugin differs"}
  } finally {$stream.Dispose()}
 } finally {$archive.Dispose()}
 Write-Output "PASS: same signer, embedded helper bytes, no network permission on vault"
+if ($Emulator) {
+ if ($Tag -ne 'test' -or (& $Adb -s $Emulator shell getprop ro.kernel.qemu) -ne '1') {
+   throw "Startup smoke test requires a disposable Android emulator with the trial APK installed"
+ }
+ $package="cn.anxin.local.trial032"
+ $status=& $Adb -s $Emulator shell am start -W -n "$package/.Vault"
+ if ($LASTEXITCODE -or !($status -match 'Status: ok')) {throw "Vault did not launch"}
+ # An empty WebView can also return Status: ok. Check the rendered form without logging its contents.
+ $rendered=$false
+ for ($attempt=0; $attempt -lt 5; $attempt++){
+   Start-Sleep -Milliseconds 700
+   $ui=(& $Adb -s $Emulator exec-out uiautomator dump /dev/tty 2>$null) -join ""
+   if ($ui.Contains('package="' + $package + '"') -and
+       $ui.Contains('class="android.widget.EditText"') -and
+       $ui.Contains('class="android.widget.Button"') -and $ui.Contains('password="true"')){
+     $rendered=$true
+     break
+   }
+ }
+ if (!$rendered){throw "Vault form did not render. Start on the create or unlock screen."}
+ Write-Output "PASS: Android WebView rendered the offline vault form"
+}
 $classes=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("ax-timing-"+[guid]::NewGuid()))
 try {
  & javac.exe -encoding UTF-8 -d $classes.FullName "$PSScriptRoot/helper/Timing.java" "$PSScriptRoot/tests/TimingTest.java" "$PSScriptRoot/helper/RecoveryClient.java" "$PSScriptRoot/tests/RecoveryTest.java"

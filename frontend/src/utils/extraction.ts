@@ -1,5 +1,6 @@
 import { type Category } from '../config';
-import type { IntakeDraft } from '../api';
+export interface DraftAttachment { name: string; content_type: string; base64: string }
+export interface IntakeDraft { category: Category; title: string; data: Record<string,string>; source: string; warnings: string[]; attachments: DraftAttachment[] }
 
 // Labels and conservative parsing match the existing local backend extractor.
 export const aliases:Record<Category,Record<string,string[]>>={
@@ -68,9 +69,10 @@ export function parseFields(text:string,category:Category){
  if(category==='note')data.content=text;else if(!['account','document','card'].includes(category))data.notes=text;
  return {data,warnings};
 }
-function csvRows(text:string,delimiter:string){
+export function csvRows(text:string,delimiter:string,strict=false){
  const rows:string[][]=[],row:string[]=[];let value='',quoted=false;
  for(let i=0;i<text.length;i++){const c=text[i];if(c==='"'){if(quoted&&text[i+1]==='"'){value+='"';i++;}else quoted=!quoted;}else if(!quoted&&(c===delimiter||c==='\n')){row.push(value.replace(/\r$/,''));value='';if(c==='\n'){rows.push(row.splice(0));}}else value+=c;}
+ if(strict&&quoted)throw new Error('表格引号未闭合，请检查源文件');
  if(value||row.length){row.push(value.replace(/\r$/,''));rows.push(row);}return rows;
 }
 export function extractRecords(input:string,hint='auto'):IntakeDraft[]{

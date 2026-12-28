@@ -6,6 +6,20 @@ const m = load('offline/model'),
   backup = load('src/utils/backup-format')
 const fake = 'fixture-sensitive-marker',
   pass = 'sample-backup-88'
+test('Private notes mask the body and additional notes and exclude them from search and selection', () => {
+  const row = m.item('note')
+  row.data = { content: fake, notes: fake, tags: 'label' }
+  for (const key of ['content', 'notes']) assert.equal(m.secret('note', key), true)
+  assert.equal(m.search(row, fake), false)
+  assert.deepEqual(m.allowed(row), [])
+})
+test('offline calendar export uses UTC seconds and permits only a date in the description', () => {
+  const start = Date.parse('2026-12-28T07:54:00Z')
+  const text = new TextDecoder().decode(m.calendarFile(start, '2026-12-28', start + 807))
+  assert.ok(text.includes('DTSTAMP:20261228T075400Z\r\nDTSTART:20261228T075400Z\r\nDTEND:20261228T080900Z\r\n'))
+  assert.ok(text.includes('SUMMARY:安心匣待办\r\nDESCRIPTION:请解锁查看事项，截止 2026-12-28\r\n'))
+  assert.throws(() => m.calendarFile(start, '2026-12-28\r\nSUMMARY:private'))
+})
 test('Legacy contact metadata stays in the personal archive, never in a new selection', async () => {
   const db = m.empty(),
     row = m.item('card')

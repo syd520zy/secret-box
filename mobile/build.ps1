@@ -2,7 +2,7 @@ param(
  [string]$Platform = "$env:ANDROID_HOME/platforms/android-35",
  [string]$Tools = "$env:ANDROID_HOME/build-tools/35.0.0",
  [ValidateSet("vault","helper","all")][string]$Target = "all",
- [string]$OutputDirectory = "$PSScriptRoot/out/0.3",
+ [string]$OutputDirectory = "$PSScriptRoot/out/0.3.2",
  [string]$DefaultRelay = "",
  [string]$Keystore,
  [string]$KeyAlias = "anxin"
@@ -35,13 +35,13 @@ try {
    if ($Target -eq "helper" -and $module -eq "vault") {continue}
    $src="$PSScriptRoot/$module"
    $tmp=(New-Item -ItemType Directory "$work/$module").FullName
-   # Keep trial app IDs, providers and signature permissions separate from the 0.2 installation.
+   # Keep this trial's storage, providers and signature permissions separate from previous test builds.
    $generated=(New-Item -ItemType Directory "$tmp/src").FullName
    foreach ($inputFile in (Get-ChildItem -Path "$src/*.java","$src/AndroidManifest.xml")) {
      $sourceText=[IO.File]::ReadAllText($inputFile.FullName)
      if($tag -eq 'test'){
-       $sourceText=$sourceText.Replace('cn.anxin.local','cn.anxin.local.trial03').Replace('cn.anxin.courier','cn.anxin.courier.trial03')
-       $sourceText=$sourceText -replace '(android:label="[^"]+)"','$1 0.3"'
+       $sourceText=$sourceText.Replace('cn.anxin.local','cn.anxin.local.trial032').Replace('cn.anxin.courier','cn.anxin.courier.trial032')
+       if($module -eq "helper"){$sourceText=$sourceText -replace '(android:label="[^"]+)"','$1 0.3.2"'}
      }
      $sourceText=$sourceText.Replace('String DEFAULT_BASE = "";',('String DEFAULT_BASE = "'+$DefaultRelay+'";'))
      [IO.File]::WriteAllText((Join-Path $generated $inputFile.Name),$sourceText,[Text.UTF8Encoding]::new($false))
@@ -53,8 +53,9 @@ try {
      Push-Location "$PSScriptRoot/../frontend"
      try {Invoke-BuildTool npm.cmd run build:offline}
      finally {Pop-Location}
-     Copy-Item -LiteralPath "$PSScriptRoot/../frontend/node_modules/@phosphor-icons/web/LICENSE" -Destination "$PSScriptRoot/../frontend/dist/offline/Phosphor-LICENSE.txt"
-     Copy-Item -LiteralPath "$PSScriptRoot/../frontend/dist/offline" -Destination "$tmp/assets" -Recurse
+     New-Item -ItemType Directory "$tmp/assets" | Out-Null
+     Invoke-BuildTool node.exe "$PSScriptRoot/../frontend/offline/android-page.cjs" "$tmp/assets/index.html"
+     Copy-Item -LiteralPath "$PSScriptRoot/../frontend/node_modules/@phosphor-icons/web/LICENSE" -Destination "$tmp/assets/Phosphor-LICENSE.txt"
      Copy-Item -LiteralPath "$out/anxin-helper-$tag.apk" -Destination "$tmp/assets/helper.apk"
      $extra=@("-A","$tmp/assets")
    }

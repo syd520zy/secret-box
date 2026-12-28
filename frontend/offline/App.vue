@@ -16,6 +16,7 @@ import {
   today,
   schedules,
   complete,
+  calendarFile,
   type Store,
   type Kind,
   type RecordItem,
@@ -38,6 +39,8 @@ import { passwordError } from '../src/utils/password-policy'
 import { encode64, decode64, encryptBytes, decryptBytes } from '../src/utils/vault-crypto'
 import { digest } from '../src/utils/backup-format'
 import { generatePassword, passwordGroups } from '../src/utils/credentials'
+import { splitText, recognize, readWordText, maxText, type Source } from './intake'
+import { htmlNote, photoBytes } from './html-note'
 
 declare const __ICONS__: Record<string, string>
 const icons = __ICONS__
@@ -78,6 +81,101 @@ const current = ref(''),
 const selected = computed(() => db.value?.items.find((r) => r.key === current.value))
 const schedule = computed(() => (db.value ? schedules(db.value) : []))
 const seedRepeat = ref('')
+const inputText = ref('')
+const photos = shallowRef<string[]>([])
+const chosenPhotos = ref<number[]>([])
+const candidates = ref<{ source: Source; kind: Kind; title: string; saved: boolean }[]>([])
+const reviewing = ref<number>()
+const reviewWarnings = ref<string[]>([])
+const hint = ref<Kind | 'auto'>('auto')
+const shared = ref(false)
+function clearImport() {
+  photos.value = []
+  chosenPhotos.value = []
+  inputText.value = ''
+  candidates.value = []
+  reviewing.value = undefined
+  reviewWarnings.value = []
+  hint.value = 'auto'
+}
+function receiveText() {
+  if (readOnly.value || !bridge?.hasText?.()) return
+  shared.value = true
+  if (db.value && page.value === '资料' && !auth.value) {
+    go('识别')
+    inputText.value = bridge.takeText()
+    shared.value = false
+  }
+}
+async function importText(e: Event) {
+  const input = e.target as HTMLInputElement
+  const source = input.files?.[0]
+  input.value = ''
+  if (!source) return
+  const id = epoch
+  const word = /\.docx$/i.test(source.name)
+  const html = /\.html?$/i.test(source.name)
+  if (
+    word || html
+      ? source.size > 10 * 1024 * 1024
+      : !/\.(?:txt|md|csv|tsv)$/i.test(source.name) || source.size > 400000
+  )
+    throw Error('请选择 400 KB 以内的文本文件或 10 MiB 以内的 DOCX、HTML 文件')
+  let text: string
+  try {
+    const bytes = new Uint8Array(await source.arrayBuffer())
+    ensure(id)
+    text = word ? readWordText(bytes) : new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw Error(word ? '无法读取 Word 正文，请检查文档或另存为文本' : '文件无法读取，请另存为 UTF-8 文本')
+  }
+  ensure(id)
+  if (page.value !== '识别') return
+  const note = html ? htmlNote(text) : undefined
+  if (note) text = note.text
+  if (text.length > maxText || text.includes('\0')) throw Error('请使用 10 万字以内的纯文本')
+  photos.value = note?.images ?? []
+  if (note)
+    notice.value =
+      '已读取 ' +
+      note.images.length +
+      ' 张内嵌图片。' +
+      (note.ignored ? '跳过 ' + note.ignored + ' 张外链或不支持的图片。' : '')
+  inputText.value = text
+}
+function recognizeInput() {
+  return run(async () => {
+    candidates.value = splitText(inputText.value).map((source) => {
+      const { row } = recognize(source, hint.value)
+      return { source, kind: row.category, title: row.title, saved: false }
+    })
+    window.scrollTo(0, 0)
+  })
+}
+function checkCandidate(i: number) {
+  const c = candidates.value[i]
+  if (!c || c.saved) return
+  const { row, warnings } = recognize(c.source, c.kind)
+  if (c.kind === 'note') warnings.push('请核对笔记正文，若分类不符可取消并重新选择。')
+  chosenPhotos.value =
+    c.kind === 'wallet'
+      ? []
+      : photos.value.flatMap((_, index) =>
+          c.source.raw.includes('[附图 ' + (index + 1) + ']') ? [index] : [],
+        )
+  reviewWarnings.value = warnings
+  reviewing.value = i
+  error.value = notice.value = ''
+  edit(row)
+}
+function backToCandidates() {
+  page.value = '识别'
+  draft.value = undefined
+  reviewing.value = undefined
+  reviewWarnings.value = []
+  error.value = seedRepeat.value = customName.value = ''
+  pending.clear()
+}
 const customName = ref(''),
   customKind = ref('text')
 const auth = ref(''),
@@ -140,7 +238,7 @@ const count = (k: Kind) =>
 const nativeStatus = ref('')
 const state = (r: RecordItem) =>
   r.data.status || r.data.platform || r.data.carrier || r.data.provider || r.data.region || labels[r.category]
-watch(page, () => window.scrollTo(0, 0))
+watch([page, mode, () => Boolean(db.value)], () => window.scrollTo(0, 0), { flush: 'post' })
 function switchMode() {
   reset()
   error.value = notice.value = ''
@@ -186,6 +284,7 @@ function reset() {
   window.clearTimeout(relock)
 }
 function go(p = '资料') {
+  clearImport()
   customName.value = ''
   pending.clear()
   reset()
@@ -201,6 +300,8 @@ function go(p = '资料') {
   scope.value = '正常'
 }
 function lock(keepEncryptedDownload = false) {
+  shared.value = false
+  bridge?.discardText?.()
   const pendingDownload = keepEncryptedDownload && !db.value && fromCloud.value ? file.value : undefined
   epoch++
   readerProof = undefined
@@ -355,6 +456,7 @@ async function enter(raw: Uint8Array) {
   go()
   active()
   updateNotifications()
+  receiveText()
 }
 async function start() {
   const id = epoch
@@ -399,6 +501,7 @@ async function start() {
   await save(next)
   go()
   active()
+  receiveText()
 }
 function ask(label: string, action: () => void | Promise<void>) {
   if (busy.value) return
@@ -457,7 +560,7 @@ function edit(row: RecordItem) {
     revealed.value = false
     page.value = '编辑'
   }
-  if (row.title && protectedRow(row)) ask('编辑敏感资料', begin)
+  if (selected.value && protectedRow(row)) ask('编辑敏感资料', begin)
   else begin()
 }
 function reveal() {
@@ -507,6 +610,26 @@ async function change(row: RecordItem, remove = false) {
     verifySeed(r.data.seed, seedRepeat.value, selected.value?.data.seed)
   r.updated_at = new Date().toISOString()
   const index = next.items.findIndex((x) => x.key === r.key)
+  if (reviewing.value !== undefined && row === draft.value && r.category !== 'wallet') {
+    const id = epoch
+    if (r.files.length + chosenPhotos.value.length > 9) throw Error('每条资料最多 9 个附件，请调整选择')
+    for (const i of chosenPhotos.value) {
+      const src = photos.value[i]
+      const bytes = photoBytes(src),
+        entry = 'files/' + crypto.randomUUID() + '.gcm'
+      const sha256 = await digest(bytes)
+      ensure(id)
+      next.files[entry] = encode64(bytes)
+      const png = src.slice(0, 16).toLowerCase().includes('png')
+      r.files.push({
+        entry,
+        file_name: '附图-' + (i + 1) + (png ? '.png' : '.jpg'),
+        content_type: png ? 'image/png' : 'image/jpeg',
+        size: bytes.length,
+        sha256,
+      })
+    }
+  }
   if (remove) {
     next.items.splice(index, 1)
     next.reminders = next.reminders.filter((x) => x.item !== r.key)
@@ -520,6 +643,15 @@ async function change(row: RecordItem, remove = false) {
   for (const k in next.files) if (!used.has(k)) delete next.files[k]
   await save(next)
   pending.clear()
+  if (reviewing.value !== undefined && row === draft.value) {
+    const c = candidates.value[reviewing.value]
+    c.saved = true
+    c.title = r.title
+    c.source = { raw: '' }
+    notice.value = '已加密保存到' + labels[r.category]
+    backToCandidates()
+    return
+  }
   if (remove || r.archived_at || r.deleted_at) go()
   else show(r)
 }
@@ -603,29 +735,13 @@ function grant(c: Selection, key: string, field: string, on: boolean) {
   else set.delete(field)
   c.grants[key] = Array.from(set)
 }
-function calendar(r: Reminder) {
+function calendar(r: Reminder, asFile = false) {
   const start = +new Date(plus(r.event_date, -r.advance_days) + 'T' + (r.time || '09:00'))
-  if (bridge) {
+  if (bridge && !asFile) {
     bridge.calendar(start, r.event_date)
     return
   }
-  const stamp = (t: number) => new Date(t).toISOString().replace(/[-:]/g, '').replace('.000', '')
-  const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Anxin//CN',
-    'BEGIN:VEVENT',
-    'UID:' + crypto.randomUUID(),
-    'DTSTAMP:' + stamp(Date.now()),
-    'DTSTART:' + stamp(start),
-    'DTEND:' + stamp(start + 900000),
-    'SUMMARY:安心匣待办',
-    'DESCRIPTION:请解锁查看事项，截止 ' + r.event_date,
-    'END:VEVENT',
-    'END:VCALENDAR',
-    '',
-  ]
-  writeFile('reminder.ics', new TextEncoder().encode(lines.join('\r\n')))
+  writeFile('reminder-' + Date.now() + '.ics', calendarFile(start, r.event_date))
 }
 function finishTask() {
   run(async () => {
@@ -645,11 +761,16 @@ onMounted(() => {
     receiveCloud()
   }
   ;(window as any).lockVault = () => lock(true)
+  ;(window as any).sharedTextReady = receiveText
   ;(window as any).bioOpen = (value: string) => run(() => enter(decode64(value)))
   run(async () => {
     snap.value = await snapshot()
     ready.value = true
-  }).then(receiveCloud)
+  }).then(() => {
+    bridge?.pageReady?.()
+    receiveCloud()
+    receiveText()
+  })
 })
 </script>
 <template>
@@ -659,8 +780,9 @@ onMounted(() => {
       ><button v-if="db" @click="lock()">锁定</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice">{{ notice }}</p>
+    <p v-if="notice && !reviewed" class="notice">{{ notice }}</p>
     <section v-if="!db && ready" class="welcome">
+      <p v-if="shared" class="notice">收到分享的文字。进入本地资料库后可核对导入。</p>
       <h1>
         {{
           fromCloud ? '解密云端备份' : mode === '打开资料包' ? mode : snap ? '解锁资料库' : '创建本地资料库'
@@ -696,6 +818,7 @@ onMounted(() => {
           ><small>至少八位，含英文大小写和特殊字符</small
           ><label>确认主密码<input type="password" v-model="again" /></label
         ></template>
+        <p v-if="notice && reviewed" class="notice" role="status">{{ notice }}</p>
         <button class="primary" :disabled="busy">
           {{
             busy
@@ -732,7 +855,7 @@ onMounted(() => {
     </section>
     <template v-if="db">
       <section v-if="page === '资料'">
-        <h1>我的资料</h1>
+        <h1>我的资料<button v-if="!readOnly" @click="go('识别')">导入文字</button></h1>
         <input type="search" placeholder="搜索名称、账号、银行或手机号" v-model="query" />
         <div v-if="!query">
           <div class="strip">
@@ -789,9 +912,82 @@ onMounted(() => {
         </button>
         <p v-if="!rows.length">暂无匹配资料</p>
       </section>
+      <section v-if="page === '识别' && !readOnly">
+        <h1>导入文字<button @click="go()">完成</button></h1>
+        <template v-if="!candidates.length">
+          <p>
+            粘贴笔记或选择文本文件。多条资料用空行或单独一行 --- 分开。仅在本机识别，退出后清空未保存的内容。
+          </p>
+          <label
+            >选择文件 · TXT、MD、CSV、TSV、DOCX 正文、HTML 图文<input
+              type="file"
+              accept=".txt,.md,.csv,.tsv,.docx,.html,.htm"
+              @change="run(() => importText($event))"
+          /></label>
+          <label
+            >笔记或多行文字<textarea
+              rows="7"
+              v-model="inputText"
+              :maxlength="maxText"
+              placeholder="平台：Gmail&#10;账号：demo@example.com&#10;密码：示例密码"
+              autocomplete="off"
+              autocapitalize="off"
+              :spellcheck="false"
+            ></textarea>
+          </label>
+          <label
+            >资料分类<select v-model="hint">
+              <option value="auto">逐条自动识别</option>
+              <option v-for="(name, k) in labels" :value="k">{{ name }}</option>
+            </select></label
+          >
+          <button class="primary" :disabled="busy || !inputText.trim()" @click="recognizeInput">
+            识别并核对
+          </button>
+        </template>
+        <template v-else>
+          <p>
+            共 {{ candidates.length }} 条，已保存
+            {{ candidates.filter((c) => c.saved).length }} 条。确认后才会新增，不覆盖已有资料。
+          </p>
+          <div class="panel" v-for="(c, i) in candidates" :key="i">
+            <strong>{{ i + 1 }} · {{ c.title }}</strong>
+            <p v-if="c.saved" class="notice">已保存到{{ labels[c.kind] }}</p>
+            <template v-else>
+              <select v-model="c.kind" aria-label="调整分类">
+                <option v-for="(name, k) in labels" :value="k">{{ name }}</option>
+              </select>
+              <button @click="checkCandidate(i)">核对字段</button>
+            </template>
+          </div>
+          <button v-if="!candidates.some((c) => c.saved)" @click="candidates = []">修改原文</button>
+        </template>
+      </section>
       <section v-if="page === '编辑' && draft">
-        <button @click="selected ? show(selected) : list(draft.category)">取消</button>
+        <button
+          :disabled="busy"
+          @click="
+            reviewing !== undefined ? backToCandidates() : selected ? show(selected) : list(draft.category)
+          "
+        >
+          取消
+        </button>
         <h1>{{ labels[draft.category] }}</h1>
+        <template v-if="reviewing !== undefined">
+          <p v-for="w in reviewWarnings" class="warn">{{ w }}</p>
+          <details v-if="photos.length && draft.category !== 'wallet'">
+            <summary>核对附图 · 已选 {{ chosenPhotos.length }} / {{ photos.length }} 张</summary>
+            <p>已按图文位置建议勾选。只有选中的图片会加密存入这条资料。</p>
+            <label class="check" v-for="(src, i) in photos" :key="i">
+              <input type="checkbox" v-model="chosenPhotos" :value="i" />
+              附图 {{ i + 1 }}<img width="110" loading="lazy" :src="src" :alt="'附图 ' + (i + 1)" />
+            </label>
+          </details>
+          <details>
+            <summary>对照原文 · 可能含敏感信息</summary>
+            <p class="field sensitive">{{ candidates[reviewing].source.raw }}</p>
+          </details>
+        </template>
         <p v-if="draft.category === 'wallet'" class="warn">
           助记词可以控制资产。请确保无人旁观，使用可信输入法，勿截图或复制。请另存离线副本，应用不会验证词序或联网查余额。
         </p>
@@ -809,7 +1005,13 @@ onMounted(() => {
               <option value="">未指定</option>
               <option v-for="o in f.options">{{ o }}</option>
             </select>
-            <textarea v-else-if="f.type === 'textarea'" v-model="draft.data[f.key]" rows="3"></textarea>
+            <textarea
+              v-else-if="f.type === 'textarea'"
+              v-model="draft.data[f.key]"
+              rows="3"
+              :spellcheck="false"
+              autocapitalize="off"
+            ></textarea>
             <input
               v-else-if="secret(draft.category, f.key)"
               type="password"
@@ -820,7 +1022,13 @@ onMounted(() => {
               @copy.prevent
               @cut.prevent
             />
-            <input v-else :type="f.type || 'text'" v-model="draft.data[f.key]" :placeholder="f.placeholder" />
+            <input
+              v-else
+              :type="f.type || 'text'"
+              :step="draft.category === 'insurance' && f.type === 'number' ? 'any' : undefined"
+              v-model="draft.data[f.key]"
+              :placeholder="f.placeholder"
+            />
             <button
               type="button"
               v-if="f.key === 'password'"
@@ -872,7 +1080,9 @@ onMounted(() => {
           <div v-for="(f, i) in draft.files" class="row">
             {{ f.file_name }}<button type="button" @click="draft.files.splice(i, 1)">移除</button>
           </div>
-          <button class="primary" :disabled="busy">加密保存</button>
+          <button class="primary" :disabled="busy">
+            {{ reviewing !== undefined ? '确认并加密保存' : '加密保存' }}
+          </button>
         </form>
       </section>
       <section v-if="page === '详情' && selected">
@@ -891,9 +1101,8 @@ onMounted(() => {
             </div></template
           >
           <div class="field" v-for="c in selected.custom_fields">
-            <small>{{ c.label }}</small><span class="sensitive">{{
-              c.kind === 'hidden' && !revealed ? '••••••••' : c.value
-            }}</span>
+            <small>{{ c.label }}</small
+            ><span class="sensitive">{{ c.kind === 'hidden' && !revealed ? '••••••••' : c.value }}</span>
           </div>
           <div class="field" v-for="f in selected.files">
             {{ f.file_name }} · {{ f.size }} B
@@ -969,6 +1178,7 @@ onMounted(() => {
           </p>
           <p v-if="r.item">{{ db.items.find((x) => x.key === r.item)?.data.steps }}</p>
           <button @click="calendar(r)">脱敏日历</button>
+          <button v-if="bridge" @click="calendar(r, true)">导出脱敏日历文件</button>
           <template v-if="!readOnly"
             ><button @click="confirmTask(r)">已完成</button>
             <template v-if="!r.key.startsWith('auto:')"
@@ -1082,7 +1292,8 @@ onMounted(() => {
       </nav>
       <div v-if="auth" class="mask">
         <form class="panel" @submit.prevent="run(verify)">
-          <strong>{{ auth }}</strong><label
+          <strong>{{ auth }}</strong
+          ><label
             >{{ readOnly ? '资料包口令' : '主密码'
             }}<input type="password" required v-model="verifyPass" autocomplete="off"
           /></label>

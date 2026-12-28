@@ -1,4 +1,4 @@
-import { Unzip,UnzipInflate } from 'fflate';
+import { unzipWord, xml } from './word-document';
 import type { IntakeDraft,IntakeResult,DraftAttachment } from '../api';
 import {extractRecords,parseFields} from './extraction';
 import type {Category} from '../config';
@@ -29,21 +29,6 @@ export async function recognizeImage(file:Blob,category:Category='document',prog
 function base64(bytes:Uint8Array){let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(text);}
 function mime(bytes:Uint8Array){if(bytes[0]===0xff&&bytes[1]===0xd8)return 'image/jpeg';if(bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71)return 'image/png';if(new TextDecoder().decode(bytes.subarray(0,4))==='RIFF'&&new TextDecoder().decode(bytes.subarray(8,12))==='WEBP')return 'image/webp';return '';}
 function attached(name:string,bytes:Uint8Array,content_type:string):DraftAttachment{return {name:name.split(/[\\/]/).pop()||'附件',content_type,base64:base64(bytes)};}
-
-function unzipWord(bytes:Uint8Array){
- const entries=new Map<string,Uint8Array>();let count=0,total=0,declared=0;
- const unzip=new Unzip(file=>{
-  if(++count>300)throw new Error('Word 内文件条目超过 300 个');
-  declared+=file.originalSize||0;
-  if(declared>24*1024*1024)throw new Error('Word 解压内容过大');
-  const chunks:Uint8Array[]=[];let size=0;
-  file.ondata=(error,data,final)=>{if(error)throw error;size+=data.length;total+=data.length;if(total>24*1024*1024){file.terminate();throw new Error('Word 解压内容超过 24MB');}chunks.push(data);if(final){if(file.originalSize!==undefined&&file.originalSize!==size)throw new Error('Word 内容大小校验失败');const value=new Uint8Array(size);let offset=0;for(const chunk of chunks){value.set(chunk,offset);offset+=chunk.length;}entries.set(file.name,value);}};
-  if(file.name==='word/document.xml'||file.name==='word/_rels/document.xml.rels'||/^word\/media\/[^/]+$/.test(file.name))file.start();
- });unzip.register(UnzipInflate);
- for(let index=0;index<bytes.length;index+=65536)unzip.push(bytes.subarray(index,index+65536),index+65536>=bytes.length);
- return entries;
-}
-function xml(bytes?:Uint8Array){if(!bytes)throw new Error('Word 结构不完整');const text=new TextDecoder().decode(bytes);if(/<!DOCTYPE|<!ENTITY/i.test(text))throw new Error('不支持含外部实体的 Word');const doc=new DOMParser().parseFromString(text,'application/xml');if(doc.querySelector('parsererror'))throw new Error('Word XML 无效');return doc;}
 
 export async function analyzeFile(file:File,text='',category='auto',progress?:(value:string)=>void):Promise<IntakeResult>{
  if(running)throw new Error('正在分析其他内容，请稍后重试');
