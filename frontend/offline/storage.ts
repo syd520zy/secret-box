@@ -1,3 +1,4 @@
+import { preferences } from './preferences'
 import { categories, type Category } from '../src/config'
 import { packBackup, unpackBackup, type BackupManifest } from '../src/utils/backup-format'
 import {
@@ -43,6 +44,7 @@ export async function unlock(snap: Snapshot, raw: Uint8Array) {
     clear = await decryptBytes(key, snap.body, snap.salt, 'offline-store')
   try {
     const db = JSON.parse(new TextDecoder().decode(clear)) as Store
+    if (db.preferences) db.preferences = preferences(db.preferences, true)
     return { session: { header: { salt: snap.salt, wrapped: snap.wrapped }, raw, key }, db }
   } finally {
     clear.fill(0)
@@ -82,6 +84,7 @@ type Local = BackupManifest & {
   offline?: 1
   scope?: 'personal' | 'delivery' | 'selection'
   recipient?: string
+  preferences?: Store['preferences']
   tabs?: string[]
   contacts?: Store['contacts']
 }
@@ -95,6 +98,7 @@ export async function exportPackage(db: Store, password: string, selection?: Sel
     offline: 1,
     scope: selection ? 'selection' : 'personal',
     exported_at: new Date().toISOString(),
+    preferences: selection ? undefined : db.preferences,
     tabs: db.tabs,
     contacts: db.contacts,
     reminders: db.reminders,
@@ -141,6 +145,7 @@ export async function restore(bytes: Uint8Array, password: string) {
     if (local) {
       if (m.contacts?.length) db.contacts = m.contacts
       db.tabs = m.tabs || []
+      if (m.scope === 'personal' && m.preferences) db.preferences = preferences(m.preferences, true)
     }
     for (const r of m.items) {
       const ext = r as typeof r & { localKind?: Kind; links?: string[]; history?: string[] }

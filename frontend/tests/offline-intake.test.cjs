@@ -36,7 +36,11 @@ test('Heading changes, multi-line VPS and lunar dates match the offline schema',
     '模拟卡：\n账号：A\n密码：a:b\n银行卡：0000\n支付密码：fake\n\n手机号码：\n测试号码：\n号码：0001\n激活日期：2026-01-02',
   )
   assert.equal(result[0].row.title, '模拟卡')
-  assert.equal(result[0].row.custom_fields.filter((f) => f.kind === 'hidden').length, 3)
+  const { secret } = require('../offline/drill.cjs')('offline/model')
+  for (const [key, value] of Object.entries({ login: 'A', loginPassword: 'a:b', paymentPin: 'fake' })) {
+    assert.equal(result[0].row.data[key], value)
+    assert.ok(secret('card', key))
+  }
   assert.equal(result[1].row.data.phone, '0001')
   const [vps] = parse('实例名称\nQA\n公网 IP\n192.0.2.1\n端口\n22\n用户\ndemo')
   assert.equal(vps.row.data.port, '22')

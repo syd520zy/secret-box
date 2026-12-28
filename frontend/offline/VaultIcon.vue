@@ -3,6 +3,7 @@ defineProps<{ name: string }>()
 declare const __ICONS__: Record<string, string>
 const icons = __ICONS__
 const paths: Record<string, string> = {
+  copy: 'M8 8h12v13H8zM4 16H3V3h12v1',
   close: 'M6 6l12 12M6 18L18 6',
   back: 'M19 12H4m7-7-7 7 7 7',
   arr: 'M9 6l6 6-6 6',

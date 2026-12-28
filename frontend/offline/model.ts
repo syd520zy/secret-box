@@ -36,42 +36,83 @@ const account = [
   text('registered', '注册日期', 'date'),
 ]
 const reminderFields = [
-  text('advance', '提前天数', 'number', '默认提前 7 天'),
-  text('time', '提醒时间（默认 09:00）', 'time'),
+  text('advance', '提前天数', 'number', '留空按 7 天计算'),
+  text('time', '提醒时间', 'time'),
 ]
+const currency = text('currency', '币种', 'text', '可选，如 CNY、USD 或 HKD')
 const more: Partial<Record<Kind, Field[]>> = {
   card: [
     region,
-    pick('product', '产品类型', '借记卡', '信用卡', '预付卡', 'U卡', '其他'),
+    pick('product', '产品类型', '借记卡', '信用卡', '预付卡', 'U卡', '综合账户', '多币种账户', '其他'),
     pick('form', '卡片形态', '实体卡', '虚拟卡'),
     text('network', '卡组织'),
+    text('accountNo', '主账户号码', 'password'),
+    text('debitNo', '附属卡号', 'password'),
+    text('serial', '卡序号'),
+    text('funding', '充值方式 / 网络'),
+    text('asset', '扣款资产'),
+    text('challenge', '密保问题及答案', 'password'),
+    text('login', '网银账号', 'password'),
+    text('loginPassword', '网银密码', 'password'),
+    text('paymentPin', '支付密码', 'password'),
+    text('securityCode', '流动保安编号', 'password'),
     status,
     text('billing', '账单地址快照', 'textarea'),
     contact,
+    currency,
     text('fees', '年费及消费要求'),
   ],
-  account,
+  account: [
+    pick('usage', '账号类型', '通用', '证券', '设备 / 门锁'),
+    ...account,
+    text('securityId', '证券号', 'password'),
+    text('fundId', '资金账号', 'password'),
+    text('marketId', '股东号 / 一码通', 'password'),
+    text('device', '设备 / 位置'),
+    text('adminCode', '管理员口令', 'password'),
+    text('challenge', '密保问题及答案', 'password'),
+  ],
   address: [
     text('holder', '收件人'),
     region,
     text('state', '州 / 省'),
+    text('stateCode', '州 / 省代码'),
     text('city', '城市'),
+    text('district', '区 / 县'),
     text('street', '街道门牌'),
+    text('line2', '楼栋 / 公寓 / 房号'),
+    text('localStreet', '中文街道'),
+    text('full', '完整地址', 'textarea'),
     text('zip', '邮编'),
     contact,
   ],
+  insurance: [
+    text('productName', '产品名称'),
+    text('cycle', '缴费周期'),
+    text('billingDay', '缴费月日', 'text', '如 05-01'),
+  ],
+  document: [text('mobile', '联系手机'), text('workplace', '工作单位 / 位置')],
   phone: [
     text('phone', '号码（含区号）'),
     region,
     text('carrier', '运营商'),
     pick('sim', '卡片形态', '实体 SIM', 'eSIM', '虚拟号码'),
+    text('iccid', 'ICCID', 'password'),
+    text('eid', '设备 EID', 'password'),
+    text('activationCode', '激活码', 'password'),
+    text('puk', 'PUK', 'password'),
+    text('purchased', '购买日期', 'date'),
+    text('app', '关联 APP / 网站'),
+    text('appLogin', 'APP 登录信息', 'password'),
+    text('appPassword', 'APP 登录密码', 'password'),
     status,
     text('activated', '激活日期', 'date'),
     text('plan', '套餐、费用及充值方式'),
     text('steps', '保号要求和操作步骤', 'textarea'),
     text('last', '上次有效操作', 'date'),
     text('days', '每隔多少天保号', 'number'),
-    text('due', '固定截止日（未填周期时）', 'date'),
+    text('due', '下次充值 / 保号截止日', 'date'),
+    pick('renewal', '充值重复', '单次', '每年'),
     ...reminderFields,
   ],
   exchange: [
@@ -97,23 +138,55 @@ const more: Partial<Record<Kind, Field[]>> = {
     text('phrase', '密钥口令', 'password'),
     text('fingerprint', 'SSH 指纹'),
     text('panel', '控制台与面板地址'),
+    text('panelPort', '面板端口'),
+    text('panelPath', '面板路径', 'password'),
+    text('panelUser', '面板用户名'),
+    text('panelPassword', '面板密码', 'password'),
+    text('keyRef', 'SSH 密钥文件名或位置', 'password'),
+    text('backup', '备份位置及方法', 'textarea'),
     text('rules', '安全组、防火墙和开放端口', 'textarea'),
     text('services', '部署服务、域名、目录与管理方式', 'textarea'),
     text('maintenance', '用途、保活及备份记录', 'textarea'),
+    currency,
     text('price', '购买日期及费用'),
     text('renew', '续费日期', 'date'),
     ...reminderFields,
   ],
   wallet: [
     text('network', '网络名称'),
+    text('loginInfo', '钱包登录信息', 'password'),
     text('publicAddress', '公开地址'),
+    text('walletApp', '钱包应用'),
+    text('path', '派生路径'),
     text('seed', '助记词（按原顺序输入）', 'password'),
     text('phrase', '可选附加口令', 'password'),
   ],
 }
 export function schema(kind: Kind): Field[] {
   const base = Object.prototype.hasOwnProperty.call(categories, kind) ? fields[kind as Category] : []
+  if (kind === 'card') return [...(more.card || []).slice(0, 3), ...base, ...(more.card || []).slice(3)]
+  if (kind === 'document')
+    return [
+      ...base.flatMap((f) =>
+        f.key === 'expiry_date' ? [text('valid_from', '有效期起', 'date'), f, ...reminderFields] : [f],
+      ),
+      ...more.document!,
+    ]
+  if (kind === 'insurance') return [currency, ...base, ...more.insurance!]
+  if (kind === 'account') return [more.account![0], ...base, ...more.account!.slice(1)]
   return [...base, ...(more[kind] || [])]
+}
+export function displayField(kind: Kind, field: Field, data: Record<string, string>) {
+  if (kind === 'account' && data.usage === '设备 / 门锁' && field.key === 'password') return '日常口令'
+  if (kind === 'card' && data.product === 'U卡' && field.key === 'currency') return '结算币种'
+  if (kind === 'card' && field.key === 'bank') return '银行 / 发卡平台'
+  if (kind === 'document' && field.key === 'expiry_date') return '有效期至（长期留空）'
+  if (kind === 'insurance' && ['premium', 'coverage'].includes(field.key)) {
+    const amount = field.key === 'premium' ? '保费' : '保额'
+    const code = data.currency?.trim()
+    return code ? amount + '（' + code + '）' : amount + '（原单位）'
+  }
+  return field.label
 }
 export function filterOptions(kind: Kind) {
   return schema(kind)
@@ -122,14 +195,21 @@ export function filterOptions(kind: Kind) {
 }
 export function secret(kind: Kind, key: string) {
   return (
+    (kind === 'vps' && ['backup', 'maintenance', 'rules', 'services', 'panel'].includes(key)) ||
     (kind === 'note' && (key === 'content' || key === 'notes')) ||
     isSensitive(kind, key) ||
     isSensitive(kind === 'exchange' ? 'account' : kind, key) ||
     schema(kind).some((f) => f.key === key && f.type === 'password')
   )
 }
+export type CurrencyAccount = { currency: string; number: string; routing: string; name: string }
 export type RecordItem = Omit<BackupManifest['items'][number], 'category'> & {
   category: Kind
+  group?: string
+  billingAddress?: string
+  accounts?: CurrencyAccount[]
+  completedExpiry?: string
+  templateId?: string
   links: string[]
   history: string[]
 }
@@ -145,6 +225,7 @@ export type Reminder = {
   time?: string
 }
 export type Store = {
+  preferences?: import('./preferences').Preferences
   items: RecordItem[]
   files: Record<string, string>
   tabs: string[]
@@ -196,6 +277,11 @@ export function search(row: RecordItem, q: string) {
     'status',
     'city',
     'uid',
+    'usage',
+    'productName',
+    'device',
+    'app',
+    'walletApp',
     'product',
     'form',
     'channel',
@@ -204,7 +290,52 @@ export function search(row: RecordItem, q: string) {
   return [row.title, ...safe.map((k) => row.data[k])].join(' ').toLowerCase().includes(q.trim().toLowerCase())
 }
 export function links(rows: RecordItem[], row: RecordItem) {
-  return rows.filter((x) => x.key !== row.key && (x.links.includes(row.key) || row.links.includes(x.key)))
+  return rows.filter(
+    (x) =>
+      x.key !== row.key &&
+      !x.deleted_at &&
+      (x.links.includes(row.key) ||
+        row.links.includes(x.key) ||
+        x.billingAddress === row.key ||
+        row.billingAddress === x.key ||
+        phoneMatch(row, x)),
+  )
+}
+function phoneKey(s = '') {
+  const v = s
+    .trim()
+    .replace(/[()\s.-]/g, '')
+    .replace(/^00/, '+')
+  if (!/^\+?\d{7,15}$/.test(v)) return ''
+  return v.replace(/^\+/, '')
+}
+export function phoneMatch(a: RecordItem, b: RecordItem) {
+  const [phone, account] = a.category === 'phone' ? [a, b] : [b, a]
+  if (
+    phone.category !== 'phone' ||
+    account.category !== 'account' ||
+    a.deleted_at ||
+    b.deleted_at ||
+    a.archived_at ||
+    b.archived_at
+  )
+    return false
+  const key = phoneKey(phone.data.phone)
+  return !!key && [account.data.username, account.data.bound_contact].some((v) => phoneKey(v) === key)
+}
+export function groupOf(row: RecordItem, tabs: string[]) {
+  return row.group ?? (tabs.find((t) => t.toLowerCase() === row.data.platform?.toLowerCase()) || '')
+}
+export function renameGroup(db: Store, from: string, to: string) {
+  const name = to.trim()
+  if (name.length > 40 || (name && db.tabs.some((t) => t !== from && t.toLowerCase() === name.toLowerCase())))
+    throw Error('分组名重复或过长')
+  if (from) {
+    for (const row of db.items)
+      if (row.category === 'account' && groupOf(row, db.tabs) === from) row.group = name
+    db.tabs = db.tabs.map((t) => (t === from ? name : t)).filter(Boolean)
+  } else if (name) db.tabs.push(name)
+  else throw Error('请输入分组名')
 }
 export function today(d = new Date()) {
   return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
@@ -234,34 +365,54 @@ export function plus(date: string, n: number) {
   if (!Number.isInteger(n) || !Number.isFinite(+t) || Math.abs(n) > 36500) throw Error('请检查日期与天数')
   return new Date(+t + n * 86400000).toISOString().slice(0, 10)
 }
+export function nextAnnual(monthDay: string, from = today()) {
+  for (let year = Number(from.slice(0, 4)); year <= Number(from.slice(0, 4)) + 8; year++) {
+    const date = year + '-' + monthDay
+    if (date >= from && plus(date, 0) === date) return date
+  }
+  throw Error('无效的月日')
+}
 export function deadline(row: RecordItem) {
   const d = row.data
   if (
-    (row.category === 'phone' || row.category === 'vps') &&
+    (row.category === 'phone' || row.category === 'vps' || row.category === 'document') &&
     d.advance &&
     (!Number.isInteger(+d.advance) || +d.advance < 0 || +d.advance > 365)
   )
     throw Error('提前天数应为 0～365')
+  if (row.category === 'document') {
+    if (d.valid_from && d.expiry_date && d.valid_from > d.expiry_date) throw Error('有效期起不能晚于截止日')
+    return d.expiry_date
+  }
   if (row.category === 'phone') {
+    if (d.days && d.renewal === '每年') throw Error('每年充值与按天保号只能选一种')
     if (d.days) {
       if (!Number.isInteger(+d.days) || +d.days < 1 || +d.days > 36500 || !(d.last || d.activated))
         throw Error('保号周期需为 1～36500 天，并填写激活或上次操作日期')
-      return plus(d.last || d.activated, +d.days)
+      return d.due || plus(d.last || d.activated, +d.days)
     }
     return d.due
   }
   if (row.category === 'vps') return d.renew
+}
+export function notificationTime(r: Reminder, now = Date.now()) {
+  const at = (day: string) => +new Date(day + 'T' + (r.time || '09:00'))
+  const lead = at(plus(r.event_date, -r.advance_days))
+  // When a reminder is created inside the advance window, keep a chance to notify on the due date.
+  return lead > now ? lead : at(r.event_date)
 }
 export function schedules(db: Store) {
   const dates: Reminder[] = []
   for (const row of db.items) {
     if (row.archived_at || row.deleted_at) continue
     const due = deadline(row)
-    if (due)
+    if (due && !(row.category === 'document' && row.completedExpiry === due))
       dates.push({
         key: 'auto:' + row.key,
         item: row.key,
-        title: row.title + (row.category === 'phone' ? ' · 保号' : ' · 续费'),
+        title:
+          row.title +
+          (row.category === 'phone' ? ' · 保号' : row.category === 'document' ? ' · 证件到期' : ' · 续费'),
         event_date: due,
         advance_days: Number(row.data.advance === '' ? 7 : (row.data.advance ?? 7)),
         time: row.data.time,
@@ -289,8 +440,12 @@ export function complete(db: Store, r: Reminder, when: string) {
     row.history.push(when)
     if (row.category === 'phone') {
       row.data.last = when
-      row.data.due = ''
-    } else row.data.renew = ''
+      row.data.due =
+        row.data.renewal === '每年' && row.data.due
+          ? nextAnnual(row.data.due.slice(5), plus([when, row.data.due].sort()[1], 1))
+          : ''
+    } else if (row.category === 'document') row.completedExpiry = r.event_date
+    else row.data.renew = ''
     row.updated_at = new Date().toISOString()
   } else {
     const target = db.reminders.find((x) => x.key === r.key)!

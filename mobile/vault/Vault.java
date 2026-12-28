@@ -30,14 +30,44 @@ public final class Vault extends Activity {
     private boolean recoverAfterInstall;
     private final Incoming incoming=new Incoming();
     private final Local local=new Local();
-    private long leftAt;
+    private long pickerDeadline;
+    private volatile long pickerLimitMs=300000L;
     private CancellationSignal prompt;
     private volatile String sharedText;
+    private static final String CLIP_OWNER="cn.anxin.local.COPY_ID";
+    // Only a random id and elapsed time survive the write, never the copied value.
+    private static ClipboardLease pendingClip;
+    private final Runnable clearClip=this::clearExpiredCopy;
+    private volatile boolean focused;
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        focused=hasFocus;
+        if(hasFocus)clearExpiredCopy();
+    }
+    private void clearExpiredCopy(){
+        if(view==null || !focused)return;
+        synchronized(ClipboardLease.class){
+            ClipboardLease lease=pendingClip;
+            if(lease==null)return;
+            view.removeCallbacks(clearClip);
+            long remaining=lease.remaining(SystemClock.elapsedRealtime());
+            if(remaining>0){view.postDelayed(clearClip,remaining);return;}
+            try{
+                ClipboardManager manager=getSystemService(ClipboardManager.class);
+                ClipDescription desc=manager.getPrimaryClipDescription();
+                PersistableBundle extras=desc==null?null:desc.getExtras();
+                if(extras!=null && lease.owns(extras.getString(CLIP_OWNER),desc.getTimestamp()))
+                    manager.clearPrimaryClip();
+                pendingClip=null;
+            }catch(RuntimeException ignored){/* The next focus event can retry. */}
+        }
+    }
     private final Runnable expireText=()->sharedText=null;
     private void receiveText(Intent intent){
-        if(!Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType()))return;
+        boolean selection=Intent.ACTION_PROCESS_TEXT.equals(intent.getAction());
+        if((!selection && !Intent.ACTION_SEND.equals(intent.getAction())) || !"text/plain".equals(intent.getType()))return;
         try {
-            CharSequence value=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            CharSequence value=intent.getCharSequenceExtra(selection?Intent.EXTRA_PROCESS_TEXT:Intent.EXTRA_TEXT);
             String text=value==null?null:value.toString();
             if(text==null || text.isEmpty() || text.length()>100000){
                 toast("仅可接收 10 万字以内的纯文字");return;
@@ -111,9 +141,9 @@ public final class Vault extends Activity {
         splash.setOnClickListener(v->recreate());
     }
     private void choose(Intent i,int request){
-        picking=true;leftAt=SystemClock.elapsedRealtime();
+        picking=true;pickerDeadline=SystemClock.elapsedRealtime()+pickerLimitMs;
         try{startActivityForResult(i,request);}
-        catch(ActivityNotFoundException e){picking=false;clearPending();toast("未找到文件选择器");}
+        catch(ActivityNotFoundException|SecurityException e){picking=false;clearPending();toast("无法打开系统文件选择器，请检查可用应用");}
     }
     private void clearPending(){
         if(selection!=null){selection.onReceiveValue(null);selection=null;}
@@ -138,7 +168,7 @@ public final class Vault extends Activity {
             return;
         }
         picking=false;
-        if(SystemClock.elapsedRealtime()-leftAt>300000L){clearPending();lock();return;}
+        if(SystemClock.elapsedRealtime()>=pickerDeadline){clearPending();lock();toast("选择文件超时，已锁定资料库");return;}
         Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
         if(uri!=null&&"content".equals(uri.getScheme())){
             if(request==1&&selection!=null){selection.onReceiveValue(new Uri[]{uri});selection=null;}
@@ -146,16 +176,20 @@ public final class Vault extends Activity {
                 byte[] bytes=output;output=null;
                 new Thread(()->{
                     try(OutputStream stream=getContentResolver().openOutputStream(uri,"wt")){
-                        stream.write(bytes);stream.flush();toast("已写入所选位置");
-                    }catch(Exception e){toast("保存失败，请重试");}
+                        stream.write(bytes);
+                        stream.flush();
+                    }catch(Exception e){toast("保存失败，请检查空间或重新选择位置");return;}
                     finally{java.util.Arrays.fill(bytes,(byte)0);}
+                    toast("已写入所选位置");
                 }).start();
             }
+        }else if(request==2 && output!=null){
+            toast(result==RESULT_CANCELED?"已取消保存":"保存位置不可用，请重新选择");
         }
         clearPending();
     }
     private void lock(){
-        if(prompt!=null)prompt.cancel();
+        if(prompt!=null){prompt.cancel();prompt=null;}
         if(started)view.evaluateJavascript("window.lockVault?.()",null);
     }
     @Override protected void onStop(){
@@ -178,7 +212,7 @@ public final class Vault extends Activity {
         view.evaluateJavascript("window.refreshPermission?.()",null);
     }
     @Override public void onBackPressed(){lock();}
-    @Override protected void onDestroy(){sharedText=null;view.removeCallbacks(expireText);view.removeCallbacks(timeout);clearPending();incoming.close();view.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){focused=false;view.removeCallbacks(clearClip);sharedText=null;view.removeCallbacks(expireText);view.removeCallbacks(timeout);clearPending();incoming.close();view.destroy();super.onDestroy();}
     private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
     private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
     private void install(){
@@ -218,7 +252,7 @@ public final class Vault extends Activity {
             dialog.setItems(apps.values().toArray(new String[0]),(d,i)->{
                 Intent launch=pm.getLaunchIntentForPackage(packages[i]);
                 if(launch!=null){
-                    try{startActivity(launch);return;}
+                    try{toast("解锁笔记后全选文字，点“用安心匣识别”或分享为文本");startActivity(launch);return;}
                     catch(ActivityNotFoundException|SecurityException ignored){}
                 }
                 toast("无法打开，请从笔记应用分享文字到安心匣");
@@ -227,6 +261,10 @@ public final class Vault extends Activity {
         dialog.show();
     }
     private final class Local {
+        @JavascriptInterface public void pickerTimeout(int minutes){
+            // Keep the existing five-minute ceiling for pending plaintext.
+            pickerLimitMs=Math.min(5,Math.max(1,minutes))*60000L;
+        }
         @JavascriptInterface public void openLocalNotes(){runOnUiThread(Vault.this::chooseNotesApp);}
         @JavascriptInterface public boolean hasText(){return sharedText!=null;}
         @JavascriptInterface public String takeText(){String text=sharedText;sharedText=null;return text==null?"":text;}
@@ -299,14 +337,39 @@ public final class Vault extends Activity {
                         .setType(mime).putExtra(Intent.EXTRA_TITLE,new File(name).getName()),2);
             });
         }
+        @JavascriptInterface public boolean copyField(String value){
+            if(!focused||value==null||value.isEmpty()||value.length()>100000)return false;
+            synchronized(ClipboardLease.class){
+                try{
+                    ClipboardManager manager=getSystemService(ClipboardManager.class);
+                    String id=java.util.UUID.randomUUID().toString();
+                    ClipData clip=ClipData.newPlainText("安心匣",value);
+                    PersistableBundle extras=new PersistableBundle();
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE,true);
+                    extras.putString(CLIP_OWNER,id);
+                    clip.getDescription().setExtras(extras);
+                    manager.setPrimaryClip(clip);
+                    ClipDescription saved=manager.getPrimaryClipDescription();
+                    if(saved==null || saved.getExtras()==null || !id.equals(saved.getExtras().getString(CLIP_OWNER)))return false;
+                    pendingClip=new ClipboardLease(id,saved.getTimestamp(),SystemClock.elapsedRealtime());
+                    view.post(clearClip);
+                    return true;
+                }catch(RuntimeException ignored){return false;}
+            }
+        }
+        @JavascriptInterface public boolean bioEnabled(){
+            SharedPreferences prefs=getSharedPreferences("bio",0);
+            return prefs.contains("iv") && prefs.contains("key");
+        }
         @JavascriptInterface public void disableBio(){runOnUiThread(()->{
             try{KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);ks.deleteEntry("local");
-                getSharedPreferences("bio",0).edit().clear().apply();toast("已关闭");}
+                getSharedPreferences("bio",0).edit().clear().apply();view.evaluateJavascript("window.bioChanged?.()",null);toast("已关闭");}
             catch(Exception e){toast("无法关闭，请重试");}
         });}
-        @JavascriptInterface public void biometric(String value){runOnUiThread(()->bio(value));}
+        @JavascriptInterface public void biometric(String value,int request){runOnUiThread(()->bio(value,request));}
     }
-    private void bio(String value){
+    private void bio(String value,int request){
+        if(prompt!=null){prompt.cancel();prompt=null;}
         boolean setup=!value.isEmpty();
         SharedPreferences prefs=getSharedPreferences("bio",0);
         try {
@@ -321,19 +384,22 @@ public final class Vault extends Activity {
                 KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
                 cipher.init(Cipher.DECRYPT_MODE,ks.getKey("local",null),new GCMParameterSpec(128,decode(prefs.getString("iv",""))));
             }
-            prompt=new CancellationSignal();
-            new BiometricPrompt.Builder(this).setTitle(setup?"启用生物识别":"解锁安心匣")
+            final CancellationSignal current=new CancellationSignal();
+            prompt=current;
+            new BiometricPrompt.Builder(this).setTitle(setup?"启用生物识别":"安心匣 · 验证身份")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButton("取消",getMainExecutor(),(d,i)->{}).build()
                 .authenticate(new BiometricPrompt.CryptoObject(cipher),prompt,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
                     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result){
+                        if(current!=prompt || current.isCanceled())return;
+                        prompt=null;
                         try{
                             if(setup){
                                 byte[] wrapped=cipher.doFinal(decode(value));
-                                prefs.edit().putString("iv",encode(cipher.getIV())).putString("key",encode(wrapped)).apply();toast("已开启");
+                                prefs.edit().putString("iv",encode(cipher.getIV())).putString("key",encode(wrapped)).apply();view.evaluateJavascript("window.bioChanged?.()",null);toast("已开启");
                             }else{
                                 byte[] raw=cipher.doFinal(decode(prefs.getString("key","")));
-                                view.evaluateJavascript("window.bioOpen('"+encode(raw)+"')",null);
+                                view.evaluateJavascript("window.bioOpen('"+encode(raw)+"',"+request+")",null);
                                 java.util.Arrays.fill(raw,(byte)0);
                             }
                         }catch(Exception e){toast("请使用主密码");}
