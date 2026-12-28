@@ -1137,3 +1137,84 @@ body:has(.mask) {
   gap: 6px;
   min-height: 44px;
 }
+
+.anniversary-date {
+  margin: 12px 0 16px;
+}
+.anniversary-date small {
+  display: block;
+  color: var(--link);
+}
+.date-mask {
+  padding: 12px;
+}
+.date-mask .date-prompt {
+  width: min(100%, 460px);
+  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.date-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 2px 5px 10px;
+}
+.date-prompt .date-option {
+  border: 1px solid #c9e7f6;
+  background: #eff9ff;
+  padding: 6px 12px;
+  border-radius: 16px;
+  margin: 6px 0;
+}
+.date-option .row {
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 15px;
+}
+.date-option .row .check {
+  margin: 0;
+}
+.date-prompt input[type='time'],
+.date-prompt input[type='number'] {
+  padding: 10px 6px;
+}
+.date-prompt .login-actions button {
+  margin: 3px 0 5px;
+}
+.date-prompt .login-actions {
+  flex-wrap: nowrap;
+}
+.date-prompt .login-actions button {
+  min-width: 0;
+  flex: 1 1 0;
+}
+.date-prompt h2 {
+  font-size: 18px;
+  line-height: 1.3;
+}
+.date-prompt h2 button {
+  flex-shrink: 0;
+}
+.date-prompt .pool-grid {
+  gap: 10px;
+}
+
+nav button {
+  position: relative;
+}
+.due-count {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 8px);
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 12px;
+  background: #c84535;
+  color: white;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}

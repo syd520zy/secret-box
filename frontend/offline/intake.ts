@@ -1,3 +1,4 @@
+import { parseLunar } from './lunar'
 import { clean, noteSections, supplement } from './note-patterns'
 import { aliases, csvRows, normalizeDate, detectCategory } from '../src/utils/extraction'
 import { labels, schema, item, nextAnnual, type Kind } from './model'
@@ -204,8 +205,6 @@ function splitLine(line: string): [string, string] {
   const m = line.match(/^\s*(?:[-*]\s+)?([^:：=\n]{1,80}?)\s*[:：=][ \t]?(.*)$/)
   return m ? [clean(m[1]), m[2]] : ['', line]
 }
-const lunar =
-  /^(?:农历|阴历)?闰?(?:正|冬|腊|十[一二]?|[一二三四五六七八九])月(?:初[一二三四五六七八九十]|[十廿][一二三四五六七八九]?|二十[一二三四五六七八九]?|三十)$/
 const standalone = new Set([
   '实例名称',
   '公网ip',
@@ -307,17 +306,60 @@ function groups(block: string, names: Set<string>): Source[] {
     }
     const [label, val] = splitLine(line),
       key = norm(label)
-    const lunarWithNote = /生日|农历|阴历/.test(lines[0]) && lunar.test(val.trim().split(/[\s，,、（(]/)[0])
-    if (label && (lunar.test(val.trim()) || lunarWithNote)) {
+    const previous = result.at(-1)
+    if (
+      !current.length &&
+      !pendingBlank &&
+      previous?.pairs?.some(([k]) => k === '历法') &&
+      ['备注', '礼物想法'].includes(label)
+    ) {
+      const extra = previous.pairs.find(([k]) => k === label)
+      if (extra) extra[1] += '\n' + val
+      else previous.pairs.push([label, val])
+      previous.raw += '\n' + line
+      continue
+    }
+    const marked =
+      (/农历|阴历/.test(lines[0]) && !splitLine(lines[0])[1].trim()) ||
+      (/^(?:生日|农历|阴历|家人|家庭|清单|[（()）\s])+$/.test(lines[0]) && /农历|阴历/.test(lines[0]))
+    const free =
+      label || parseLunar(line, marked) ? null : line.trim().match(/^(.{1,30}?)(?:\s+|的?生日)(.+)$/)
+    const who = label || free?.[1]?.trim() || ''
+    const rawDate = (free?.[2] || val).trim()
+    const dateOnly = rawDate.split(/[，,、（(]/)[0].trim()
+    const explicit = marked || /农历|阴历/.test(who)
+    const solar =
+      /^(公历|阳历)/.test(rawDate) || (/生日/.test(who + lines[0]) && !explicit && !/农历|阴历/.test(rawDate))
+        ? normalizeDate(dateOnly)
+        : ''
+    const parsed = solar
+      ? undefined
+      : parseLunar(rawDate, explicit) ||
+        parseLunar(dateOnly, explicit) ||
+        parseLunar(dateOnly.split(/\s/)[0], explicit)
+    const person = who.replace(/(?:的?生日|农历|阴历|[（(](?:农历|阴历)[)）])+$/, '').trim()
+    if (
+      person &&
+      !names.has(norm(who)) &&
+      !/^(日期|历法|出生日期|生日|农历日期|纪念日)$/.test(who) &&
+      (parsed || solar)
+    ) {
       if (current.length === 1 && /生日|农历|阴历/.test(current[0])) current = []
       flush()
-      result.push({
-        raw: line,
-        pairs: [
-          ['关联人物', label],
-          ['历法', '农历 ' + val.trim()],
-        ],
-      })
+      const pairs: [string, string][] = [
+        ['关联人物', person],
+        ['历法', parsed?.label || '公历'],
+      ]
+      if (solar) pairs.push(['日期', solar])
+      if ((parsed && !parseLunar(rawDate, explicit)) || (solar && rawDate !== dateOnly))
+        pairs.push(['备注', rawDate])
+      result.push({ raw: line, pairs })
+      pendingBlank = false
+      continue
+    }
+    if (!label && !free && parsed && !current.length) {
+      result.push({ raw: line, pairs: [['历法', parsed.label]] })
+      pendingBlank = false
       continue
     }
     const heading =
@@ -482,6 +524,8 @@ function guess(pairs: [string, string][], raw: string): Kind {
     pairs.some(([k, v]) => /^(登录信息|用户名密码|账号密码)$/.test(k) && v.trim())
   )
     return 'account'
+  if (has('关联人物', '历法', '农历', '阴历', '农历日期', '阴历日期', '农历生日', '纪念日', '生日'))
+    return 'anniversary'
   const base = detectCategory(raw)
   const scores = kinds.map((kind) => ({ kind, n: keys.filter((k) => maps.get(kind)!.has(k)).length }))
   const best = Math.max(...scores.map((s) => s.n))
@@ -629,8 +673,29 @@ export function recognize(source: Source, hint: Kind | 'auto' = 'auto', rules: F
         row.title = value.trim()
         continue
       }
-      if (kind === 'anniversary' && label === '历法' && value.startsWith('农历 '))
-        warnings.push('保留农历原文，不自动换算公历或创建提醒。')
+      if (kind === 'anniversary') {
+        const explicit =
+          /农历|阴历/.test(label) || pairs.some(([k, v]) => k === '历法' && /农历|阴历/.test(v))
+        if (
+          ['历法', '日期', '生日', '农历日期', '阴历日期', '农历生日', '纪念日', '农历', '阴历'].includes(
+            label,
+          )
+        ) {
+          const parsed = parseLunar(value, explicit)
+          if (parsed) {
+            row.data.calendar = parsed.label
+            continue
+          }
+          if (explicit && label !== '历法') {
+            row.data.calendar = '农历 ' + value
+            warnings.push('请核对农历月日后再保存。')
+            continue
+          }
+          if (label === '历法' && row.data.calendar) continue
+          if (['生日', '纪念日'].includes(label)) map.set(norm(label), 'date')
+        }
+        if (label === '姓名') map.set(norm(label), 'person')
+      }
       if (kind === 'wallet' && !map.has(norm(label))) {
         skipped++
         continue

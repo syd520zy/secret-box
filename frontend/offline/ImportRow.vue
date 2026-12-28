@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { labels, schema, displayField, type Kind } from './model'
 import type { Candidate } from './review'
 import CurrencyAccounts from './CurrencyAccounts.vue'
+import AnniversaryDate from './AnniversaryDate.vue'
 import VaultIcon from './VaultIcon.vue'
 
 const props = defineProps<{
@@ -26,7 +27,11 @@ const name = computed({
     row.value.title = v
   },
 })
-const allFields = computed(() => schema(row.value.category))
+const allFields = computed(() =>
+  schema(row.value.category).filter(
+    (f) => row.value.category !== 'anniversary' || !['date', 'calendar'].includes(f.key),
+  ),
+)
 const fields = computed(() =>
   allFields.value.filter(
     (f) =>
@@ -77,6 +82,7 @@ function choose(event: Event) {
             :list="'import-groups-' + index"
             placeholder="选择或新建"
         /></label>
+        <AnniversaryDate v-if="row.category === 'anniversary'" :row="row" />
         <label v-for="f in fields" :key="f.key">
           {{ displayField(row.category, f, row.data) }}
           <select v-if="f.options" v-model="row.data[f.key]">

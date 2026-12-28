@@ -1,3 +1,4 @@
+import { parseLunar } from './lunar'
 import { preferences } from './preferences'
 import { categories, type Category } from '../src/config'
 import { packBackup, unpackBackup, type BackupManifest } from '../src/utils/backup-format'
@@ -12,6 +13,7 @@ import {
 import { validateCredentials } from './logins'
 import {
   validateGroups,
+  validateDateRules,
   labels,
   empty,
   schedules,
@@ -55,8 +57,7 @@ export async function unlock(snap: Snapshot, raw: Uint8Array) {
     clear = await decryptBytes(key, snap.body, snap.salt, 'offline-store')
   try {
     const db = JSON.parse(new TextDecoder().decode(clear)) as Store
-    validateGroups(db)
-    validateCredentials(db)
+    prepareLoadedStore(db)
     if (db.preferences) db.preferences = preferences(db.preferences, true)
     return { session: { header: { salt: snap.salt, wrapped: snap.wrapped }, raw, key }, db }
   } finally {
@@ -175,11 +176,29 @@ export async function restore(bytes: Uint8Array, password: string) {
       })
       for (const f of r.files) db.files[f.entry] = encode64(await unpacked.file(f.entry))
     }
-    validateGroups(db)
-    validateCredentials(db)
+    prepareLoadedStore(db)
     schedules(db)
     return { db, scope: m.scope || 'personal', recipient: m.recipient }
   } finally {
     unpacked.dispose?.()
+  }
+}
+
+function prepareLoadedStore(db: Store) {
+  validateGroups(db)
+  validateDateRules(db)
+  validateCredentials(db)
+  // 0.3.8 在历法字段保留了生日清单里的整段原文。仅拆分明确的月日与附注，不自动启用提醒。
+  for (const row of db.items) {
+    if (row.category !== 'anniversary' || row.dateRules !== undefined || row.data.date) continue
+    const text = String(row.data.calendar ?? '')
+    const parts = text.match(/^农历\s+([^\s，,、（(]+)([\s，,、（(].+)$/)
+    if (!parts || parseLunar(text)) continue
+    const date = parseLunar(parts[1], true)
+    if (!date) continue
+    const notes = [row.data.notes, parts[2].trim()].filter(Boolean).join('\n')
+    if (notes.length > 10000) continue
+    row.data.calendar = date.label
+    row.data.notes = notes
   }
 }

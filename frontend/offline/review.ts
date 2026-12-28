@@ -1,7 +1,9 @@
+import { parseLunar, nextLunar, lunarCalendar } from './lunar'
 import { recognize, splitText, type Source } from './intake'
 import {
   groupScope,
   ensureGroup,
+  today,
   deadline,
   strings,
   verifySeed,
@@ -48,6 +50,11 @@ export function prepareRecord(r: RecordItem) {
     }
   }
   if (r.category === 'document' && r.completedExpiry !== r.data.expiry_date) delete r.completedExpiry
+  if (r.category === 'anniversary' && lunarCalendar(r.data.calendar)) {
+    const lunar = parseLunar(r.data.calendar)
+    if (!lunar || !nextLunar(lunar, today())) throw Error('请核对农历月日和闰月，或改用公历日期')
+    r.data.calendar = lunar.label
+  }
   deadline(r)
   r.updated_at = new Date().toISOString()
 }

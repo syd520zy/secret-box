@@ -5,7 +5,7 @@ const ts = require('typescript')
 const path = require('node:path')
 const cache = new Map()
 function load(name) {
-  if (name === 'fflate') return require(name)
+  if (name === 'fflate' || name === 'lunar-typescript') return require(name)
   name = path.resolve(name)
   if (cache.has(name)) return cache.get(name)
   const exports = {}

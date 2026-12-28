@@ -24,6 +24,9 @@ import {
   today,
   schedules,
   notificationTime,
+  reminderTimes,
+  dateOptions,
+  validateDateRules,
   complete,
   calendarFile,
   type Store,
@@ -47,6 +50,9 @@ import {
 import { passwordError } from '../src/utils/password-policy'
 import { encode64, decode64, encryptBytes, decryptBytes } from '../src/utils/vault-crypto'
 import { digest } from '../src/utils/backup-format'
+import AnniversaryDate from './AnniversaryDate.vue'
+import DatePrompt from './DatePrompt.vue'
+import { applyDates, choicesFor, settingsFor, syncDates, type Choice, type Timing } from './date-settings'
 import PasswordMaker from './PasswordMaker.vue'
 import PasswordHealth from './PasswordHealth.vue'
 import LoginSource from './LoginSource.vue'
@@ -258,7 +264,8 @@ const shownFields = computed(() =>
     ? schema(selected.value.category).filter(
         (f) =>
           String(selected.value!.data[f.key] ?? '').trim() &&
-          (!reminderDetail(f.key) || hasDeadline(selected.value!)),
+          (!reminderDetail(f.key) ||
+            (hasDeadline(selected.value!) && dateEntries.value.some((r) => r.key.startsWith('auto:')))),
       )
     : [],
 )
@@ -275,14 +282,19 @@ const fieldsInEditor = computed(() => {
   const changedType =
     selected.value &&
     ['product', 'sim', 'form', 'usage', 'document_type'].some((k) => selected.value!.data[k] !== r.data[k])
-  return fieldsFor(r).filter(
-    (f) =>
-      showOptional.value ||
-      (core.has(f.key) &&
-        (!selected.value || changedType || f.key === 'seed' || (reminderDetail(f.key) && hasDeadline(r)))) ||
-      initialFields.value.includes(f.key) ||
-      (!reminderDetail(f.key) && !!String(draft.value!.data[f.key] ?? '').trim()),
-  )
+  return fieldsFor(r)
+    .filter((f) => r.category !== 'anniversary' || !['calendar', 'date'].includes(f.key))
+    .filter(
+      (f) =>
+        showOptional.value ||
+        (core.has(f.key) &&
+          (!selected.value ||
+            changedType ||
+            f.key === 'seed' ||
+            (reminderDetail(f.key) && hasDeadline(r)))) ||
+        initialFields.value.includes(f.key) ||
+        (!reminderDetail(f.key) && !!String(draft.value!.data[f.key] ?? '').trim()),
+    )
 })
 const draftAuto = computed(() =>
   draft.value ? records.value.filter((x) => phoneMatch(draft.value!, x)) : [],
@@ -341,6 +353,56 @@ function updateGroup(to: string, from = '') {
   })
 }
 const schedule = computed(() => (db.value ? schedules(db.value) : []))
+const dueCount = computed(
+  () => schedule.value.filter((r) => plus(r.event_date, -r.advance_days) <= today()).length,
+)
+const selectedDates = computed(() => (selected.value ? dateOptions(selected.value) : []))
+const dateDialog = shallowRef<{
+  choices: Choice[]
+  defaults: Timing
+  batch: boolean
+  configure: boolean
+  commit: (timing: Timing | null) => Promise<void>
+}>()
+const dateEntries = computed(() => schedule.value.filter((r) => r.item === current.value && r.dateField))
+const fromAgenda = ref(false)
+function offerDates(rows: RecordItem[], batch: boolean, configure: boolean, commit: () => Promise<void>) {
+  const choices = ref(rows.flatMap((row) => choicesFor(row, configure))).value
+  if (!choices.length) return commit()
+  const defaults = { time: prefs.value.time, advance: prefs.value.advance }
+  const owner = rows.find((r) => r.key === choices[0].item)!
+  dateDialog.value = {
+    choices,
+    defaults: batch ? defaults : settingsFor(owner, defaults),
+    batch,
+    configure,
+    commit: async (timing) => {
+      applyDates(rows, choices, timing)
+      await commit()
+      dateDialog.value = undefined
+    },
+  }
+}
+function configureDates(id: string) {
+  if (!db.value || readOnly.value || busy.value) return
+  const next = clone(db.value)
+  const row = next.items.find((r) => r.key === id)
+  if (!row) return
+  error.value = ''
+  return offerDates([row], false, true, async () => {
+    row.updated_at = new Date().toISOString()
+    await save(next)
+    notice.value = '日期提醒已更新'
+  })
+}
+function cancelDates() {
+  dateDialog.value = undefined
+  error.value = ''
+}
+function confirmDates(timing: Timing | null) {
+  const dialog = dateDialog.value
+  if (dialog) return run(() => dialog.commit(timing))
+}
 const seedRepeat = ref('')
 const inputText = ref('')
 const photos = shallowRef<string[]>([])
@@ -484,15 +546,17 @@ function saveCandidates(index?: number) {
       throw e
     }
     ensure(id)
-    await save(next)
-    ensure(id)
-    if (rows !== candidates.value) return
-    for (const i of indexes) rows[i] = null
-    inputText.value = ''
-    if (rows.every((c) => c === null)) {
-      photos.value = []
-      window.scrollTo(0, 0)
-    } else await focusPending(index ?? -1)
+    await offerDates(next.items.slice(0, indexes.length), index === undefined, false, async () => {
+      await save(next)
+      ensure(id)
+      if (rows !== candidates.value) return
+      for (const i of indexes) rows[i] = null
+      inputText.value = ''
+      if (rows.every((c) => c === null)) {
+        photos.value = []
+        window.scrollTo(0, 0)
+      } else await focusPending(index ?? -1)
+    })
   })
 }
 const customName = ref(''),
@@ -623,6 +687,7 @@ function copyField(id: string, value: string, sensitive = false) {
   else run(write)
 }
 function reset() {
+  dateDialog.value = undefined
   maker.value = false
   copied.value = ''
   clearTimeout(copyFeedback)
@@ -649,6 +714,7 @@ function go(p = '资料') {
   reset()
   error.value = notice.value = ''
   fromHealth.value = false
+  fromAgenda.value = false
   page.value = p
   draft.value = undefined
   selection.value = undefined
@@ -709,7 +775,7 @@ async function run(fn: () => Promise<void>) {
 function updateNotifications() {
   pluginReady.value = Boolean(bridge?.hasHelper?.())
   if (!bridge || !db.value || readOnly.value) return
-  const dates = schedule.value.map((r) => notificationTime(r)).filter((t) => t > Date.now())
+  const dates = reminderTimes(schedule.value)
   bridge.schedule(JSON.stringify(dates))
   nativeStatus.value = bridge.notifications() ? '已允许本地通知' : '尚未允许通知'
 }
@@ -800,6 +866,7 @@ async function save(next: Store) {
   if (!session || readOnly.value) throw Error('当前为只读模式')
   const s = session
   validateCredentials(next)
+  validateDateRules(next)
   const sealed = await seal(s, next)
   const auto = snap.value?.automation
   sealed.automation = auto
@@ -919,6 +986,7 @@ async function acceptBio(value: string, request: number) {
   }
 }
 function show(r: RecordItem) {
+  if (page.value === '提醒') fromAgenda.value = true
   if (page.value === '密码安全检查') fromHealth.value = true
   notice.value = ''
   pending.clear()
@@ -1004,6 +1072,8 @@ async function change(row: RecordItem, remove = false) {
     verifySeed(r.data.seed, seedRepeat.value, selected.value?.data.seed)
   const index = next.items.findIndex((x) => x.key === r.key)
   if (!remove) commitLogin(next.items[index], r)
+  const firstDates = index >= 0 && page.value === '编辑' && !dateOptions(next.items[index]).length
+  if (index >= 0 && !remove && page.value === '编辑') syncDates(next.items[index], r)
   if (remove) {
     next.items.splice(index, 1)
     next.reminders = next.reminders.filter((x) => x.item !== r.key)
@@ -1018,10 +1088,14 @@ async function change(row: RecordItem, remove = false) {
   }
   const used = new Set(next.items.flatMap((x) => x.files.map((f) => f.entry)))
   for (const k in next.files) if (!used.has(k)) delete next.files[k]
-  await save(next)
-  pending.clear()
-  if (remove || r.archived_at || r.deleted_at) go()
-  else show(r)
+  const commit = async () => {
+    await save(next)
+    pending.clear()
+    if (remove || r.archived_at || r.deleted_at) go()
+    else show(r)
+  }
+  if (!remove && (index < 0 || firstDates)) await offerDates([r], false, false, commit)
+  else await commit()
 }
 function modify(r: RecordItem, op: string) {
   const copy = clone(r)
@@ -1112,7 +1186,7 @@ function grant(c: Selection, key: string, field: string, on: boolean) {
   c.grants[key] = Array.from(set)
 }
 function calendar(r: Reminder, asFile = false) {
-  const start = +new Date(plus(r.event_date, -r.advance_days) + 'T' + (r.time || '09:00'))
+  const start = notificationTime(r)
   if (bridge && !asFile) {
     bridge.calendar(start, r.event_date)
     return
@@ -1554,6 +1628,7 @@ onMounted(() => {
               />允许填入{{ names[k] }}
             </label>
           </details>
+          <AnniversaryDate v-if="draft.category === 'anniversary'" :row="draft" />
           <label v-for="f in fieldsInEditor" :key="f.key"
             >{{ displayField(draft.category, f, draft.data) }}
             <select v-if="f.options" v-model="draft.data[f.key]">
@@ -1717,7 +1792,8 @@ onMounted(() => {
         </form>
       </section>
       <section class="detail" v-if="page === '详情' && selected">
-        <button v-if="fromHealth" class="link" @click="inspectPasswords">‹ 返回密码安全检查</button>
+        <button v-if="fromAgenda" class="link" @click="go('提醒')">‹ 返回提醒日程</button>
+        <button v-else-if="fromHealth" class="link" @click="inspectPasswords">‹ 返回密码安全检查</button>
         <button v-else class="link" @click="openTile(tileFor(selected, prefs))">
           ‹ {{ rowLabel(selected) }}
         </button>
@@ -1756,6 +1832,18 @@ onMounted(() => {
           </template>
           <button v-else class="link" @click="startMaker">随机生成强密码</button>
         </div>
+        <button
+          v-if="!readOnly && !selected.archived_at && !selected.deleted_at && selectedDates.length"
+          class="entry"
+          @click="configureDates(selected.key)"
+        >
+          <VaultIcon name="提醒" /><span v-if="dateEntries.length"
+            >已设 {{ dateEntries.length }} 项提醒<small>最近日期 {{ dateEntries[0].event_date }}</small></span
+          >
+          <span v-else
+            >日期提醒<small v-if="selectedDates[0]?.lunar">下次公历 {{ selectedDates[0].date }}</small></span
+          ><span class="link">{{ dateEntries.length ? '调整提醒' : '设置提醒' }}</span>
+        </button>
         <button class="more-fields" v-if="protectedRow(selected)" @click="reveal">
           <VaultIcon name="eye" />
           {{ revealed ? '立即隐藏' : '验证后显示敏感信息' }}
@@ -1909,7 +1997,7 @@ onMounted(() => {
         </form>
         <div v-if="!schedule.length && !rem" class="empty">
           <Mascot pose="jump" /><strong>暂无待办</strong
-          ><small>填好证件到期日、手机号充值日或保号周期、VPS 续费日后，这里会自动显示提醒。</small>
+          ><small>保存带日期的资料时可以设置提醒，也可以从资料详情随时补设。</small>
         </div>
         <p v-if="bridge && schedule.length && nativeStatus === '尚未允许通知' && !readOnly" class="warn">
           尚未允许本地通知<button class="link" @click="bridge.permission()">去开启</button>
@@ -1921,15 +2009,21 @@ onMounted(() => {
             ><strong>{{ r.title }}</strong>
           </div>
           <p :class="{ warn: plus(r.event_date, -r.advance_days) <= today() }">
-            截止 {{ r.event_date }} · {{ r.advance_days ? '提前 ' + r.advance_days + ' 天' : '当天' }}
-            {{ r.time || '09:00' }} 提醒
+            {{ r.dateField ? '事项日期' : '截止' }} {{ r.event_date }} ·
+            {{ r.advance_days ? '提前 ' + r.advance_days + ' 天' : '当天' }} {{ r.time || '09:00' }} 提醒
           </p>
+          <small v-if="r.lunar">{{ r.lunar.label }} · 按农历重复</small
+          ><small v-else-if="r.annualDay">每年提醒</small>
+          <button class="link" v-if="r.item && lookup.has(r.item)" @click="openById(r.item)">查看资料</button>
+          <button class="link" v-if="!readOnly && r.item && r.dateField" @click="configureDates(r.item)">
+            调整提醒
+          </button>
           <p v-if="r.item">{{ db.items.find((x) => x.key === r.item)?.data.steps }}</p>
           <button v-if="!readOnly" class="complete" @click="confirmTask(r)">已完成</button>
           <button @click="calendar(r)">脱敏日历</button>
           <button v-if="bridge" @click="calendar(r, true)">导出脱敏日历文件</button>
           <template v-if="!readOnly">
-            <template v-if="!r.key.startsWith('auto:')"
+            <template v-if="!r.dateField"
               ><button @click="editReminder(r)">编辑</button
               ><button @click="run(() => setReminder(r, true))">删除</button></template
             >
@@ -2104,7 +2198,10 @@ onMounted(() => {
             @click="navigate(p)"
             :class="{ sel: page === p || (p === '资料' && ['列表', '详情'].includes(page)) }"
           >
-            <VaultIcon :name="p" />{{ p }}
+            <VaultIcon :name="p" />{{ p
+            }}<span v-if="p === '提醒' && dueCount" class="due-count" aria-hidden="true">{{
+              dueCount > 99 ? '99+' : dueCount
+            }}</span>
           </button>
         </nav>
       </footer>
@@ -2154,6 +2251,18 @@ onMounted(() => {
           </template>
         </form>
       </div>
+      <DatePrompt
+        v-if="dateDialog"
+        :options="dateDialog.choices"
+        :defaults="dateDialog.defaults"
+        :configure="dateDialog.configure"
+        :batch="dateDialog.batch"
+        :busy="busy"
+        :error="error"
+        :notify="!bridge || nativeStatus !== '尚未允许通知'"
+        @cancel="cancelDates"
+        @submit="confirmDates"
+      />
       <PasswordMaker
         v-if="maker"
         :stage="staging"

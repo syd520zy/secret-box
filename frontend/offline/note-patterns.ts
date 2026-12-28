@@ -87,13 +87,15 @@ export function noteSections(block: string, names: Set<string>, standard: (s: st
     while (index < lines.length && !header(lines[index])) index++
     const chunk = lines.slice(start, index)
     const content = chunk.slice(heading ? 1 : 0)
-    const hasFields = content.some((l) => {
-      const key = clean(l)
-        .match(/^([^:：=]{1,36})[:：=]/)?.[1]
-        ?.replace(/\s/g, '')
-        .toLowerCase()
-      return key && (names.has(key) || reserved.test(key))
-    })
+    const hasFields =
+      /生日|农历|阴历|纪念日/.test(heading) ||
+      content.some((l) => {
+        const key = clean(l)
+          .match(/^([^:：=]{1,36})[:：=]/)?.[1]
+          ?.replace(/\s/g, '')
+          .toLowerCase()
+        return key && (names.has(key) || reserved.test(key))
+      })
     const slashCount = content.filter((l) =>
       /^[^:：]{1,36}[:：]\s*[^/\s]+\s*\/(?!\/).+/.test(clean(l)),
     ).length

@@ -1,3 +1,4 @@
+import { parseLunar, nextLunar, lunarCalendar, type LunarDay } from './lunar'
 import { fields, categories, type Category } from '../src/config'
 import { isSensitive } from '../src/utils/credentials'
 import type { BackupManifest } from '../src/utils/backup-format'
@@ -211,11 +212,24 @@ export type RecordItem = Omit<BackupManifest['items'][number], 'category'> & {
   billingAddress?: string
   accounts?: CurrencyAccount[]
   completedExpiry?: string
+  dateRules?: DateRule[]
   templateId?: string
   links: string[]
   history: string[]
 }
+export type DateRule = { field: string; annual: boolean; advance: number; time: string; done?: string }
+export type DateOption = {
+  field: string
+  label: string
+  date: string
+  lunar?: LunarDay
+  annual: boolean
+  auto: boolean
+}
 export type Reminder = {
+  dateField?: string
+  lunar?: LunarDay
+  annualDay?: string
   key: string
   title: string
   item?: string
@@ -453,14 +467,39 @@ export function notificationTime(r: Reminder, now = Date.now()) {
   // When a reminder is created inside the advance window, keep a chance to notify on the due date.
   return lead > now ? lead : at(r.event_date)
 }
-export function schedules(db: Store) {
+export function schedules(db: Store, from = today()) {
   const dates: Reminder[] = []
   for (const row of db.items) {
     if (row.archived_at || row.deleted_at) continue
     const due = deadline(row)
+    if (row.dateRules?.length) {
+      for (const option of dateOptions(row, from)) {
+        if (option.auto) continue
+        const rule = row.dateRules.find((r) => r.field === option.field)
+        if (!rule) continue
+        const annual = !!option.lunar || rule.annual
+        const start = rule.done && rule.done >= from ? plus(rule.done, 1) : from
+        const event = annual ? occurrence(option, start) : option.date
+        if (!event || (!annual && rule.done === event)) continue
+        dates.push({
+          key: 'date:' + row.key + ':' + rule.field,
+          item: row.key,
+          dateField: rule.field,
+          title: row.title + ' · ' + option.label,
+          event_date: event,
+          time: rule.time,
+          advance_days: rule.advance,
+          repeat_rule: annual ? 'yearly' : 'none',
+          lunar: option.lunar,
+          annualDay: annual ? option.date.slice(5) : undefined,
+        })
+      }
+    }
+    if (row.dateRules && !row.dateRules.some((r) => r.field === deadlineKey(row))) continue
     if (due && !(row.category === 'document' && row.completedExpiry === due))
       dates.push({
         key: 'auto:' + row.key,
+        dateField: deadlineKey(row),
         item: row.key,
         title:
           row.title +
@@ -485,7 +524,13 @@ export function schedules(db: Store) {
 }
 export function complete(db: Store, r: Reminder, when: string) {
   if (when > today()) throw Error('完成日期不能在未来')
-  if (r.key.startsWith('auto:')) {
+  if (r.dateField && r.key.startsWith('date:')) {
+    const row = db.items.find((x) => x.key === r.item)
+    const rule = row?.dateRules?.find((d) => d.field === r.dateField)
+    if (!row || !rule) throw Error('日期提醒已变更')
+    rule.done = r.event_date
+    row.updated_at = new Date().toISOString()
+  } else if (r.key.startsWith('auto:')) {
     const row = db.items.find((x) => x.key === r.item)!
     if (row.history.some((x) => x > when) || when < (row.data.last || row.data.activated || ''))
       throw Error('请核对完成日期')
@@ -547,4 +592,101 @@ export function subset(db: Store, selection: Selection) {
   }
   if (!out.items.length) throw Error('请勾选至少一个可导出字段')
   return out
+}
+
+function deadlineKey(row: RecordItem) {
+  return row.category === 'phone'
+    ? 'due'
+    : row.category === 'document'
+      ? 'expiry_date'
+      : row.category === 'vps'
+        ? 'renew'
+        : ''
+}
+export function validDate(s: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && plus(s, 0) === s
+}
+export function dateOptions(row: RecordItem, from = today()): DateOption[] {
+  const result: DateOption[] = []
+  const auto = deadlineKey(row)
+  const add = (field: string, label: string, date: string, annual = false, lunar?: LunarDay) => {
+    if (validDate(date)) result.push({ field, label, date, annual, auto: field === auto, lunar })
+  }
+  const d = row.data
+  for (const f of schema(row.category)) {
+    if (f.type !== 'date') continue
+    if (row.category === 'anniversary' && f.key === 'date' && lunarCalendar(d.calendar)) {
+      const lunar = parseLunar(d.calendar)
+      if (lunar) add(f.key, '农历纪念日', nextLunar(lunar, from) || '', true, lunar)
+      continue
+    }
+    const value = f.key === auto ? deadline(row) : d[f.key]
+    if (value)
+      add(
+        f.key,
+        row.category === 'anniversary' ? '纪念日' : f.label,
+        value,
+        f.key === 'birth_date' || row.category === 'anniversary',
+      )
+  }
+  if (row.category === 'card') {
+    const m = d.expiry?.trim().match(/^(0?[1-9]|1[0-2])[./-](\d{2}|\d{4})$/)
+    if (m)
+      add(
+        'expiry',
+        '卡片有效期末',
+        new Date(Date.UTC(m[2].length === 2 ? 2000 + Number(m[2]) : Number(m[2]), Number(m[1]), 0))
+          .toISOString()
+          .slice(0, 10),
+      )
+  }
+  if (row.category === 'insurance' && d.billingDay && !d.renewal_date) {
+    const m = d.billingDay.match(/^(\d{1,2})[月./-](\d{1,2})日?$/)
+    if (m) add('billingDay', '缴费日', '2000-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0'), true)
+  }
+  for (const c of row.custom_fields) if (c.kind === 'date' && c.value) add('custom:' + c.id, c.label, c.value)
+  return result
+}
+export function occurrence(option: DateOption, from = today()) {
+  if (option.lunar) return nextLunar(option.lunar, from)
+  return option.date >= from ? option.date : nextAnnual(option.date.slice(5), from)
+}
+export function reminderTimes(schedule: Reminder[], now = Date.now()) {
+  const times = new Set<number>()
+  for (const r of schedule) {
+    let event = r.event_date
+    for (let i = 0; i < (r.annualDay ? 3 : 1); i++) {
+      const t = notificationTime({ ...r, event_date: event }, now)
+      if (t > now) times.add(t)
+      if (!r.annualDay || i === 2) break
+      const from = plus(event, 1)
+      const next = r.lunar ? nextLunar(r.lunar, from) : nextAnnual(r.annualDay, from)
+      if (!next) break
+      event = next
+    }
+  }
+  return [...times].sort((a, b) => a - b)
+}
+export function validTiming(advance: number, time: string) {
+  return Number.isInteger(advance) && advance >= 0 && advance <= 365 && /^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+}
+export function validateDateRules(db: Store) {
+  for (const row of db.items) {
+    const rules = row.dateRules
+    if (rules === undefined) continue
+    if (
+      !Array.isArray(rules) ||
+      rules.length > 100 ||
+      rules.some(
+        (r) =>
+          !r ||
+          typeof r.field !== 'string' ||
+          typeof r.annual !== 'boolean' ||
+          !validTiming(r.advance, r.time) ||
+          (r.done !== undefined && !validDate(r.done)),
+      ) ||
+      new Set(rules.map((r) => r.field)).size !== rules.length
+    )
+      throw Error('日期提醒配置无效')
+  }
 }
