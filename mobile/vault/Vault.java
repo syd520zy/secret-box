@@ -22,6 +22,9 @@ public final class Vault extends Activity {
     private ValueCallback<Uri[]> selection;
     private byte[] output;
     private boolean picking;
+    private boolean recoverAfterInstall;
+    private final Incoming incoming=new Incoming();
+    private final Local local=new Local();
     private long leftAt;
     private CancellationSignal prompt;
     private void toast(String msg){ runOnUiThread(()->Toast.makeText(this,msg,Toast.LENGTH_LONG).show()); }
@@ -60,7 +63,7 @@ public final class Vault extends Activity {
                 return true;
             }
         });
-        view.addJavascriptInterface(new Local(),"Offline");
+        view.addJavascriptInterface(local,"Offline");
         setContentView(view);
         view.loadUrl(HOME);
     }
@@ -75,9 +78,20 @@ public final class Vault extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==43){
+            if(result==RESULT_OK&&data!=null){
+                try{
+                    String id=data.getStringExtra("recovered");
+                    if(!local.hasHelper()||id==null||!id.matches("[a-f0-9-]{36}"))throw new IOException();
+                    Uri uri=Uri.parse("content://cn.anxin.courier.recovered/"+id);
+                    incoming.accept(getContentResolver().openFileDescriptor(uri,"r"));
+                }catch(Exception e){toast("未能接收加密备份，请检查助手版本");}
+            }
+            return;
+        }
         if(request==42){
             if(getPackageManager().canRequestPackageInstalls())install();
-            else toast("未授权安装，离线功能不受影响");
+            else {recoverAfterInstall=false;toast("未授权安装，离线功能不受影响");}
             return;
         }
         picking=false;
@@ -110,6 +124,10 @@ public final class Vault extends Activity {
         if(view!=null){
             view.evaluateJavascript("void 0",ignored->view.setVisibility(View.VISIBLE));
             view.evaluateJavascript("window.refreshPermission?.()",null);
+            if(recoverAfterInstall&&local.hasHelper()){
+                recoverAfterInstall=false;
+                local.plugin("restore");
+            }
         }
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
@@ -117,7 +135,7 @@ public final class Vault extends Activity {
         view.evaluateJavascript("window.refreshPermission?.()",null);
     }
     @Override public void onBackPressed(){lock();}
-    @Override protected void onDestroy(){clearPending();view.destroy();super.onDestroy();}
+    @Override protected void onDestroy(){clearPending();incoming.close();view.destroy();super.onDestroy();}
     private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
     private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
     private void install(){
@@ -130,22 +148,26 @@ public final class Vault extends Activity {
             BundledPlugin.prepare(this);
             startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(BundledPlugin.URI,BundledPlugin.MIME)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        }catch(Exception e){toast("助手签名校验失败或系统不支持安装");}
+        }catch(Exception e){recoverAfterInstall=false;toast("助手签名校验失败或系统不支持安装");}
     }
     private final class Local {
+        @JavascriptInterface public int recoverySize(){return incoming.size();}
+        @JavascriptInterface public String recoveryChunk(){return incoming.read();}
+        @JavascriptInterface public void endRecovery(){incoming.close();}
         @JavascriptInterface public void plugin(String section){
             runOnUiThread(()->{
-                if("install".equals(section)){
+                boolean restore="restore".equals(section);
+                if("install".equals(section)||(restore&&!hasHelper())){
                     new AlertDialog.Builder(Vault.this).setTitle("安装备份助手")
                         .setMessage("助手具有独立的联网权限。安装后默认不上传，需另行授权加密快照。系统可能要求允许本次安装，安装后可在系统设置关闭该权限。")
-                        .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->install()).show();
+                        .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{recoverAfterInstall=restore;install();}).show();
                     return;
                 }
                 if(!hasHelper()){toast("请安装同签名备份助手");return;}
-                String screen="family".equals(section)?"Family":"Courier";
+                String screen=restore?"Recovery":"family".equals(section)?"Family":"Courier";
                 // Do not pass any record, key, URI or WebView state across the app boundary.
                 view.evaluateJavascript("window.lockVault?.()",ignored->{
-                    try{startActivity(new Intent().setClassName(BundledPlugin.PACKAGE,BundledPlugin.PACKAGE+"."+screen));}
+                    try{startActivityForResult(new Intent().setClassName(BundledPlugin.PACKAGE,BundledPlugin.PACKAGE+"."+screen),43);}
                     catch(Exception e){toast("无法启动助手，请检查版本");}
                 });
             });

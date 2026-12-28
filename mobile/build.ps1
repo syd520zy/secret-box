@@ -2,11 +2,15 @@ param(
  [string]$Platform = "$env:ANDROID_HOME/platforms/android-35",
  [string]$Tools = "$env:ANDROID_HOME/build-tools/35.0.0",
  [ValidateSet("vault","helper","all")][string]$Target = "all",
- [string]$OutputDirectory = "$PSScriptRoot/out/0.2",
+ [string]$OutputDirectory = "$PSScriptRoot/out/0.3",
+ [string]$DefaultRelay = "",
  [string]$Keystore,
  [string]$KeyAlias = "anxin"
 )
 $ErrorActionPreference = "Stop"
+if($DefaultRelay -and $DefaultRelay -cnotmatch '\Ahttps://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9_-]+)*/?\z'){
+ throw "DefaultRelay must be an HTTPS base URL without credentials or query"
+}
 function Invoke-BuildTool {
   $exe,$arguments=$args
   & $exe @arguments
@@ -31,6 +35,18 @@ try {
    if ($Target -eq "helper" -and $module -eq "vault") {continue}
    $src="$PSScriptRoot/$module"
    $tmp=(New-Item -ItemType Directory "$work/$module").FullName
+   # Keep trial app IDs, providers and signature permissions separate from the 0.2 installation.
+   $generated=(New-Item -ItemType Directory "$tmp/src").FullName
+   foreach ($inputFile in (Get-ChildItem -Path "$src/*.java","$src/AndroidManifest.xml")) {
+     $sourceText=[IO.File]::ReadAllText($inputFile.FullName)
+     if($tag -eq 'test'){
+       $sourceText=$sourceText.Replace('cn.anxin.local','cn.anxin.local.trial03').Replace('cn.anxin.courier','cn.anxin.courier.trial03')
+       $sourceText=$sourceText -replace '(android:label="[^"]+)"','$1 0.3"'
+     }
+     $sourceText=$sourceText.Replace('String DEFAULT_BASE = "";',('String DEFAULT_BASE = "'+$DefaultRelay+'";'))
+     [IO.File]::WriteAllText((Join-Path $generated $inputFile.Name),$sourceText,[Text.UTF8Encoding]::new($false))
+   }
+   $src=$generated
    New-Item -ItemType Directory "$tmp/classes" | Out-Null
    $extra=@()
    if($module -eq "vault"){

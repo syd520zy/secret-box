@@ -170,6 +170,23 @@ h1 button,
 h1 .primary {
   width: auto;
 }
+.welcome .cloud,
+.welcome .alternate {
+  display: block;
+  width: 100%;
+  margin: 0;
+}
+.welcome .alternate {
+  color: #306049;
+  background: transparent;
+  margin-top: 8px;
+}
+.cloud-hint {
+  display: block;
+  text-align: center;
+  margin-top: 7px;
+  font-size: 13px;
+}
 .panel,
 .welcome,
 details {

@@ -57,6 +57,7 @@ const error = ref(''),
   ready = ref(false),
   readOnly = ref(false)
 const reviewed = shallowRef<File>()
+const fromCloud = ref(false)
 const pass = ref(''),
   again = ref(''),
   backupPass = ref(''),
@@ -178,6 +179,7 @@ function reset() {
     auth.value =
       ''
   reviewed.value = undefined
+  fromCloud.value = false
   file.value = undefined
   authAction = undefined
   revealed.value = false
@@ -198,7 +200,8 @@ function go(p = '资料') {
   kind.value = undefined
   scope.value = '正常'
 }
-function lock() {
+function lock(keepEncryptedDownload = false) {
+  const pendingDownload = keepEncryptedDownload && !db.value && fromCloud.value ? file.value : undefined
   epoch++
   readerProof = undefined
   pending.clear()
@@ -209,6 +212,11 @@ function lock() {
   mode.value = '登录'
   readOnly.value = false
   busy.value = false
+  if (pendingDownload) {
+    file.value = pendingDownload
+    fromCloud.value = true
+    mode.value = '打开资料包'
+  }
 }
 function active() {
   window.clearTimeout(timer)
@@ -238,6 +246,37 @@ function updateNotifications() {
     .filter((t) => t > Date.now())
   bridge.schedule(JSON.stringify(dates))
   nativeStatus.value = bridge.notifications() ? '已允许本地通知' : '尚未允许通知'
+}
+function receiveCloud() {
+  if (!ready.value || busy.value || db.value) return
+  const size = bridge?.recoverySize?.()
+  if (!size) return
+  run(async () => {
+    const id = epoch
+    try {
+      if (!Number.isSafeInteger(size) || size < 1 || size > MAX * 2) throw Error('备份大小无效')
+      const data = new Uint8Array(size)
+      for (let offset = 0, n = 0; offset < size; n++) {
+        ensure(id)
+        const chunk = decode64(bridge.recoveryChunk())
+        if (!chunk.length || offset + chunk.length > size) throw Error('加密备份未接收完整')
+        data.set(chunk, offset)
+        offset += chunk.length
+        if (n % 6 === 5) await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      ensure(id)
+      const prefix = 'ANX-LOCAL-1\npersonal\n'
+      if (new TextDecoder().decode(data.subarray(0, prefix.length)) !== prefix)
+        throw Error('仅可恢复个人完整备份')
+      reset()
+      file.value = new File([data], 'personal.axb', { type: 'application/octet-stream' })
+      fromCloud.value = true
+      mode.value = '打开资料包'
+      window.scrollTo(0, 0)
+    } finally {
+      bridge.endRecovery()
+    }
+  })
 }
 async function autoStage(db: Store, s: Session, automation: Snapshot['automation'], id: number) {
   if (!bridge || !automation) return
@@ -330,6 +369,7 @@ async function start() {
     if (!file.value || file.value.size > MAX * 2) throw Error('请选择 64 MiB 以内的加密包')
     const result = await restore(new Uint8Array(await file.value.arrayBuffer()), backupPass.value)
     ensure(id)
+    if (fromCloud.value && result.scope !== 'personal') throw Error('仅可恢复个人完整备份')
     if (result.scope !== 'personal' || snap.value) {
       const reader = await create(backupPass.value)
       ensure(id)
@@ -600,43 +640,59 @@ onMounted(() => {
     if (document.hidden && !bridge) lock()
   })
   for (const name of ['pointerdown', 'keydown', 'input']) document.addEventListener(name, active)
-  ;(window as any).refreshPermission = updateNotifications
-  ;(window as any).lockVault = lock
+  ;(window as any).refreshPermission = () => {
+    updateNotifications()
+    receiveCloud()
+  }
+  ;(window as any).lockVault = () => lock(true)
   ;(window as any).bioOpen = (value: string) => run(() => enter(decode64(value)))
   run(async () => {
     snap.value = await snapshot()
     ready.value = true
-  })
+  }).then(receiveCloud)
 })
 </script>
 <template>
   <main>
     <header>
       <b class="logo">匣</b><strong>安心匣</strong><small>{{ readOnly ? '只读' : '离线版' }}</small
-      ><button v-if="db" @click="lock">锁定</button>
+      ><button v-if="db" @click="lock()">锁定</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
     <section v-if="!db && ready" class="welcome">
-      <h1>{{ mode === '打开资料包' ? mode : snap ? '解锁资料库' : '创建本地资料库' }}</h1>
-      <p>资料库保存在本机。忘记主密码无法重置，请另存备份口令。卸载或清除数据前请先导出并验证备份。</p>
+      <h1>
+        {{
+          fromCloud ? '解密云端备份' : mode === '打开资料包' ? mode : snap ? '解锁资料库' : '创建本地资料库'
+        }}
+      </h1>
+      <p v-if="fromCloud">加密备份已取回。请在本机输入备份口令，口令不会发送给助手或服务器。</p>
+      <p v-else>资料库保存在本机。忘记主密码无法重置，请另存备份口令。卸载或清除数据前请先导出并验证备份。</p>
       <form @submit.prevent="run(start)" autocomplete="off">
         <template v-if="mode === '打开资料包'">
-          <label
+          <label v-if="!fromCloud"
             >选择个人备份或只读资料包<input
               type="file"
               @change="file = ($event.target as HTMLInputElement).files?.[0]"
           /></label>
-          <label>资料包独立口令<input type="password" v-model="backupPass" /></label>
+          <label
+            >{{ fromCloud ? '备份口令' : '资料包独立口令' }}<input type="password" v-model="backupPass"
+          /></label>
           <p>
-            {{ snap ? '只读打开，不覆盖现有资料。' : '个人备份将导入新资料库，只读资料包无需创建新库。' }}
+            {{
+              snap
+                ? '只读打开，不覆盖现有资料。'
+                : fromCloud
+                  ? '验证通过后，为新手机设置主密码。'
+                  : '个人备份将导入新资料库，只读资料包无需创建新库。'
+            }}
           </p>
         </template>
-        <label v-if="mode === '登录' || !snap"
-          >{{ snap ? '主密码' : mode === '登录' ? '新主密码' : '新主密码（只读资料包留空）'
+        <label v-if="mode === '登录' || (!snap && (!fromCloud || reviewed))"
+          >{{ snap ? '主密码' : mode === '登录' || fromCloud ? '新主密码' : '新主密码（只读资料包留空）'
           }}<input type="password" v-model="pass" autocomplete="off"
         /></label>
-        <template v-if="!snap"
+        <template v-if="!snap && (!fromCloud || reviewed)"
           ><small>至少八位，含英文大小写和特殊字符</small
           ><label>确认主密码<input type="password" v-model="again" /></label
         ></template>
@@ -647,7 +703,11 @@ onMounted(() => {
               : mode !== '登录'
                 ? reviewed && reviewed === file
                   ? '确认恢复到本机'
-                  : '打开'
+                  : fromCloud
+                    ? snap
+                      ? '解密并只读查看'
+                      : '验证备份口令'
+                    : '打开'
                 : snap
                   ? '解锁'
                   : '创建资料库'
@@ -655,7 +715,18 @@ onMounted(() => {
         </button>
       </form>
       <button v-if="bridge && snap && mode === '登录'" @click="bridge.biometric('')">生物识别解锁</button>
-      <button @click="switchMode">
+      <button
+        v-if="bridge && mode === '登录'"
+        class="cloud"
+        :disabled="busy"
+        @click="bridge.plugin('restore')"
+      >
+        从云端恢复
+      </button>
+      <small v-if="bridge && mode === '登录' && !pluginReady" class="cloud-hint"
+        >需要安装内置备份助手，仅助手可联网。</small
+      >
+      <button class="alternate" :disabled="busy" @click="switchMode">
         {{ mode === '登录' ? '从备份恢复或打开只读资料包' : '返回' }}
       </button>
     </section>
@@ -820,8 +891,9 @@ onMounted(() => {
             </div></template
           >
           <div class="field" v-for="c in selected.custom_fields">
-            <small>{{ c.label }}</small
-            ><span class="sensitive">{{ c.kind === 'hidden' && !revealed ? '••••••••' : c.value }}</span>
+            <small>{{ c.label }}</small><span class="sensitive">{{
+              c.kind === 'hidden' && !revealed ? '••••••••' : c.value
+            }}</span>
           </div>
           <div class="field" v-for="f in selected.files">
             {{ f.file_name }} · {{ f.size }} B
@@ -1010,8 +1082,7 @@ onMounted(() => {
       </nav>
       <div v-if="auth" class="mask">
         <form class="panel" @submit.prevent="run(verify)">
-          <strong>{{ auth }}</strong
-          ><label
+          <strong>{{ auth }}</strong><label
             >{{ readOnly ? '资料包口令' : '主密码'
             }}<input type="password" required v-model="verifyPass" autocomplete="off"
           /></label>

@@ -25,6 +25,7 @@ public final class Courier extends PluginScreen {
         super.onCreate(state);
         heading("备份助手");
         status=label("");
+        action("从云端恢复",v->startActivityForResult(new Intent(this,Recovery.class),3));
         primary("家庭传承",v->startActivity(new Intent(this,Family.class)));
         label("连接设置 · 仅使用独立服务令牌，切勿填写主密码或助记词");
         server=field("HTTPS 服务地址",false);server.setText(Upload.base(this));
@@ -81,6 +82,10 @@ public final class Courier extends PluginScreen {
     @Override protected void onResume(){super.onResume();refresh();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==3){
+            if(result==RESULT_OK&&data!=null){setResult(RESULT_OK,data);finish();}
+            return;
+        }
         if(result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme())){
             new Thread(()->{
                 try(InputStream in=getContentResolver().openInputStream(data.getData())){

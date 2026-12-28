@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.anxin.courier" android:versionCode="2" android:versionName="0.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.anxin.courier" android:versionCode="3" android:versionName="0.3">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
@@ -8,6 +8,8 @@
  <queries><provider android:authorities="cn.anxin.local.snapshot"/></queries>
  <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/exclude" android:usesCleartextTraffic="false" android:label="安心匣 · 备份助手" android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <activity android:name=".Courier" android:permission="cn.anxin.local.READ_SNAPSHOT" android:exported="true"/>
+  <activity android:name=".Recovery" android:permission="cn.anxin.local.READ_SNAPSHOT" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize"/>
+  <provider android:name=".Recovered" android:authorities="cn.anxin.courier.recovered" android:exported="true" android:permission="cn.anxin.local.READ_SNAPSHOT"/>
   <activity android:name=".Family" android:permission="cn.anxin.local.READ_SNAPSHOT" android:exported="true" android:windowSoftInputMode="adjustResize"/>
   <service android:name=".Upload" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
  </application>
