@@ -10,6 +10,10 @@ import {
   secret,
   search,
   links,
+  groupScope,
+  groupsFor,
+  setGroups,
+  moveGroup,
   groupOf,
   renameGroup,
   phoneMatch,
@@ -43,7 +47,23 @@ import {
 import { passwordError } from '../src/utils/password-policy'
 import { encode64, decode64, encryptBytes, decryptBytes } from '../src/utils/vault-crypto'
 import { digest } from '../src/utils/backup-format'
-import { generatePassword, passwordGroups } from '../src/utils/credentials'
+import PasswordMaker from './PasswordMaker.vue'
+import PasswordHealth from './PasswordHealth.vue'
+import LoginSource from './LoginSource.vue'
+import {
+  fields as loginFields,
+  names,
+  availableFields,
+  setPermission,
+  copyLogin,
+  fillAccount,
+  loginType,
+  activeLogin,
+  commitLogin,
+  finishPassword,
+  validateCredentials,
+  type LoginField,
+} from './logins'
 import { readWordText, maxText } from './intake'
 import {
   ReviewFailure,
@@ -160,7 +180,79 @@ const current = ref(''),
   rem = ref<Reminder>(),
   done = ref<Reminder>(),
   when = ref('')
-const selected = computed(() => db.value?.items.find((r) => r.key === current.value))
+const lookup = computed(() => new Map(db.value?.items.map((r) => [r.key, r])))
+const records = computed(() => db.value?.items ?? [])
+const selected = computed(() => records.value.find((r) => r.key === current.value))
+const pendingChanges = computed(
+  () => db.value?.items.filter((r) => activeLogin(r) && r.pendingPassword).length || 0,
+)
+const maker = ref(false)
+const sourceRevision = ref(0)
+const fromHealth = ref(false)
+const staging = computed(() => !!selected.value && (page.value === '详情' || !!selected.value.data.password))
+const editedPassword = computed(
+  () => staging.value && draft.value?.data.password !== selected.value?.data.password,
+)
+function importLogin(id: string, keys: LoginField[]) {
+  const original = draft.value
+  const source = lookup.value.get(id)
+  if (!original || !source) return
+  const overwrite = keys.filter((k) => original.data[k])
+  if (
+    overwrite.length &&
+    !confirm('将替换当前表单中的' + overwrite.map((k) => names[k]).join('、') + '，继续填入？')
+  )
+    return
+  ask('填入所选凭据', () => {
+    const currentSource = lookup.value.get(id)
+    if (!currentSource || draft.value !== original) return
+    copyLogin(original, currentSource, keys)
+    sourceRevision.value++
+    notice.value = '已填入' + keys.map((k) => names[k]).join('、') + '，请核对后保存'
+  })
+}
+function startMaker() {
+  ask('生成随机密码', () => {
+    copied.value = ''
+    maker.value = true
+  })
+}
+function applyPassword(password: string) {
+  if (!maker.value || !password) return
+  if (draft.value) {
+    if (staging.value) draft.value.pendingPassword = password
+    else {
+      draft.value.data.password = password
+      draft.value.data.changed_at = today()
+    }
+    maker.value = false
+  } else if (selected.value) {
+    const row = clone(selected.value)
+    row.pendingPassword = password
+    ask('暂存新密码', () => change(row))
+  }
+}
+function resolvePending(accept: boolean) {
+  if (
+    !selected.value ||
+    !confirm(
+      accept
+        ? '确认已在对应网站或 APP 改密成功？保存后将替换本条原密码。'
+        : '放弃暂存的新密码？原密码将保留。',
+    )
+  )
+    return
+  const row = clone(selected.value)
+  finishPassword(row, accept)
+  ask(accept ? '确认替换密码' : '放弃暂存密码', () => change(row))
+}
+function openById(id: string) {
+  const row = lookup.value.get(id)
+  if (row) show(row)
+}
+function inspectPasswords() {
+  ask('查看密码安全检查', () => go('密码安全检查'))
+}
 const shownFields = computed(() =>
   selected.value
     ? schema(selected.value.category).filter(
@@ -173,7 +265,7 @@ const shownFields = computed(() =>
 const shownCustom = computed(
   () => selected.value?.custom_fields.filter((c) => String(c.value ?? '').trim()) ?? [],
 )
-const linked = computed(() => (selected.value && db.value ? links(db.value.items, selected.value) : []))
+const linked = computed(() => (selected.value && db.value ? links(records.value, selected.value) : []))
 const showOptional = ref(false)
 const initialFields = ref<string[]>([])
 const fieldsInEditor = computed(() => {
@@ -193,41 +285,61 @@ const fieldsInEditor = computed(() => {
   )
 })
 const draftAuto = computed(() =>
-  draft.value ? db.value!.items.filter((x) => phoneMatch(draft.value!, x)) : [],
+  draft.value ? records.value.filter((x) => phoneMatch(draft.value!, x)) : [],
 )
 const editGroup = ref(false)
 const newGroup = ref('')
 const groupPanel = ref(false)
 const renaming = ref('')
 const groupTarget = ref<RecordItem>()
+const groupFilter = ref<string | null>(null)
+const batch = ref(false)
+const checked = ref<string[]>([])
+const moving = computed(() => !!groupTarget.value || batch.value)
+const groupId = computed(() =>
+  groupTarget.value ? groupScope(groupTarget.value) : templateId.value || kind.value || '',
+)
+const groupNames = computed(() => (db.value ? groupsFor(db.value, groupId.value) : []))
+watch([query, filter, sub, groupFilter], () => (checked.value = []))
 function openGroups(row?: RecordItem) {
   groupTarget.value = row
   groupPanel.value = true
   tab.value = renaming.value = error.value = ''
 }
-function updateGroup(to: string, from = '', row?: RecordItem) {
+function cancelBatch() {
+  batch.value = false
+  checked.value = []
+}
+function toggleRow(r: RecordItem) {
+  if (!batch.value) return show(r)
+  checked.value = checked.value.includes(r.key)
+    ? checked.value.filter((k) => k !== r.key)
+    : [...checked.value, r.key]
+}
+function updateGroup(to: string, from = '') {
   return run(async () => {
     const next = clone(db.value!)
-    if (!row || (!next.tabs.includes(to) && to)) renameGroup(next, from, to)
-    if (row) {
-      const target = next.items.find((x) => x.key === row.key)!
-      target.group = to.trim()
-      target.updated_at = new Date().toISOString()
-    }
+    const move = moving.value
+    const target = groupTarget.value
+    const id = groupId.value
+    const name = to.trim()
+    if (to && !name) throw Error('请输入分组名')
+    if (move) to = moveGroup(next, id, target ? [target.key] : checked.value, name)
+    else renameGroup(next, from, name, id)
     await save(next)
-    if (!row && filter.value === from) filter.value = to.trim()
-    if (row && filter.value) filter.value = to.trim()
-    groupPanel.value = false
-    notice.value = row
-      ? '已移动到' + (to.trim() || '未分组')
+    if (!move && from && groupFilter.value === from) groupFilter.value = name || null
+    if (move && !target && groupFilter.value !== null) groupFilter.value = to
+    groupPanel.value = batch.value = false
+    checked.value = []
+    notice.value = move
+      ? '已移动到' + (to || '未分组')
       : from
-        ? to
+        ? name
           ? '已修改分组'
           : '已移除分组，资料仍保留'
         : '已新建分组'
   })
 }
-
 const schedule = computed(() => (db.value ? schedules(db.value) : []))
 const seedRepeat = ref('')
 const inputText = ref('')
@@ -396,7 +508,7 @@ let session: Session | undefined,
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
 const rows = computed(
   () =>
-    db.value?.items.filter((r) => {
+    records.value.filter((r) => {
       if (
         scope.value === '归档'
           ? !r.archived_at || r.deleted_at
@@ -407,13 +519,8 @@ const rows = computed(
         return false
       if (scope.value === '收藏' && !r.favorite) return false
       if (kind.value && tileFor(r, prefs.value) !== (templateId.value || kind.value)) return false
-      if (
-        filter.value &&
-        !(r.category === 'account'
-          ? groupOf(r, db.value!.tabs) === filter.value
-          : [r.data.product, r.data.form, r.data.region].includes(filter.value))
-      )
-        return false
+      if (groupFilter.value !== null && groupOf(r, db.value!.tabs) !== groupFilter.value) return false
+      if (filter.value && ![r.data.product, r.data.form, r.data.region].includes(filter.value)) return false
       return (
         (!sub.value || r.data.channel?.includes(sub.value) || r.data.status === sub.value) &&
         search(r, query.value)
@@ -421,18 +528,16 @@ const rows = computed(
     }) || [],
 )
 const filters = computed(() =>
-  kind.value === 'account'
-    ? db.value!.tabs
-    : kind.value === 'card'
-      ? [
-          ...new Set(
-            db
-              .value!.items.filter((x) => x.category === 'card' && !x.deleted_at)
-              .flatMap((x) => [x.data.product, x.data.form, x.data.region])
-              .filter(Boolean),
-          ),
-        ]
-      : [],
+  kind.value === 'card'
+    ? [
+        ...new Set(
+          db
+            .value!.items.filter((x) => x.category === 'card' && !x.deleted_at)
+            .flatMap((x) => [x.data.product, x.data.form, x.data.region])
+            .filter(Boolean),
+        ),
+      ]
+    : [],
 )
 const preview = computed(() => (selection.value ? db.value!.items.filter((x) => allowed(x).length) : []))
 const protectedRow = (r: RecordItem) =>
@@ -492,7 +597,12 @@ function copyField(id: string, value: string, sensitive = false) {
   clearTimeout(copyFeedback)
   const owner = current.value
   const write = async () => {
-    if (!value || !owner || owner !== current.value || page.value !== '详情') return
+    if (
+      !value ||
+      owner !== current.value ||
+      (id === 'generated' ? !maker.value : !owner || page.value !== '详情')
+    )
+      return
     const before = epoch
     try {
       if (bridge) {
@@ -513,6 +623,7 @@ function copyField(id: string, value: string, sensitive = false) {
   else run(write)
 }
 function reset() {
+  maker.value = false
   copied.value = ''
   clearTimeout(copyFeedback)
   access.cancel()
@@ -537,6 +648,7 @@ function go(p = '资料') {
   pending.clear()
   reset()
   error.value = notice.value = ''
+  fromHealth.value = false
   page.value = p
   draft.value = undefined
   selection.value = undefined
@@ -544,6 +656,9 @@ function go(p = '资料') {
   current.value = ''
   groupPanel.value = editGroup.value = false
   groupTarget.value = undefined
+  groupFilter.value = null
+  batch.value = false
+  checked.value = []
   newGroup.value = renaming.value = tab.value = ''
   query.value = filter.value = sub.value = ''
   templateId.value = ''
@@ -684,6 +799,7 @@ async function save(next: Store) {
   const id = epoch
   if (!session || readOnly.value) throw Error('当前为只读模式')
   const s = session
+  validateCredentials(next)
   const sealed = await seal(s, next)
   const auto = snap.value?.automation
   sealed.automation = auto
@@ -803,6 +919,8 @@ async function acceptBio(value: string, request: number) {
   }
 }
 function show(r: RecordItem) {
+  if (page.value === '密码安全检查') fromHealth.value = true
+  notice.value = ''
   pending.clear()
   reset()
   current.value = r.key
@@ -837,8 +955,7 @@ function edit(row: RecordItem) {
     showOptional.value = false
     newGroup.value = ''
     editGroup.value = false
-    if (row.category === 'account')
-      draft.value.group = selected.value ? groupOf(row, db.value!.tabs) : filter.value
+    draft.value.group = selected.value ? groupOf(row, db.value!.tabs) : groupFilter.value || ''
     initialFields.value = shownFields.value.map((f) => f.key)
     revealed.value = false
     page.value = '编辑'
@@ -878,14 +995,15 @@ async function attach(e: Event) {
 async function change(row: RecordItem, remove = false) {
   const next = clone(db.value!),
     r = clone(row)
-  if (page.value === '编辑' && r.category === 'account' && editGroup.value) {
-    renameGroup(next, '', newGroup.value)
+  if (page.value === '编辑' && editGroup.value) {
+    renameGroup(next, '', newGroup.value, groupScope(r))
     r.group = newGroup.value.trim()
   }
   prepareRecord(r)
   if (r.category === 'wallet' && page.value === '编辑')
     verifySeed(r.data.seed, seedRepeat.value, selected.value?.data.seed)
   const index = next.items.findIndex((x) => x.key === r.key)
+  if (!remove) commitLogin(next.items[index], r)
   if (remove) {
     next.items.splice(index, 1)
     next.reminders = next.reminders.filter((x) => x.item !== r.key)
@@ -920,9 +1038,9 @@ function modify(r: RecordItem, op: string) {
 }
 async function tabs(values: string[]) {
   const next = clone(db.value!)
-  next.tabs = [...new Set(values.map((x) => x.trim()).filter(Boolean))]
+  setGroups(next, groupId.value, values)
   await save(next)
-  filter.value = tab.value = ''
+  renaming.value = tab.value = ''
 }
 function editReminder(r: Reminder) {
   rem.value = clone(r)
@@ -1168,6 +1286,9 @@ onMounted(() => {
               <VaultIcon :name="s" />{{ s }}
             </button>
           </div>
+          <button v-if="!readOnly && pendingChanges" class="entry login-card" @click="inspectPasswords">
+            <VaultIcon name="lock" /><span>{{ pendingChanges }} 条改密待确认</span><VaultIcon name="arr" />
+          </button>
           <h2>
             资料分类<small>共 {{ tiles.length }} 类</small>
           </h2>
@@ -1186,7 +1307,7 @@ onMounted(() => {
           <span>{{ template?.name || (kind ? labels[kind] : scope) }}</span>
           <button
             class="primary add"
-            v-if="kind && !readOnly"
+            v-if="kind && !readOnly && !batch"
             @click="edit(template ? newFromTemplate(template) : item(kind))"
           >
             <VaultIcon name="plus" />新增
@@ -1195,11 +1316,22 @@ onMounted(() => {
         <div class="search">
           <VaultIcon name="find" /><input type="search" v-model="query" placeholder="搜索本分类" />
         </div>
-        <div v-if="kind === 'account' || filters.length" class="strip chips">
-          <button :class="{ sel: !filter }" @click="filter = ''">全部</button>
-          <button v-if="kind === 'account' && !readOnly" class="group-tool" @click="openGroups()">
+        <div v-if="kind && !readOnly" class="strip chips">
+          <button :class="{ sel: groupFilter === null }" @click="groupFilter = null">全部</button>
+          <button v-if="!batch" class="group-tool" @click="openGroups()">
             <VaultIcon name="plus" />分组
           </button>
+          <button v-if="!batch && rows.length" class="group-tool" @click="batch = true">批量移动</button>
+          <button
+            v-for="g in [...groupNames, '']"
+            :class="{ sel: groupFilter === g }"
+            @click="groupFilter = g"
+          >
+            {{ g || '未分组' }}
+          </button>
+        </div>
+        <div v-if="filters.length" class="strip chips">
+          <button :class="{ sel: !filter }" @click="filter = ''">全部卡片</button>
           <button v-for="f in filters" :class="{ sel: f === filter }" @click="filter = f">{{ f }}</button>
         </div>
         <select v-if="kind === 'account' || kind === 'card'" v-model="sub" aria-label="使用方式或状态">
@@ -1210,19 +1342,36 @@ onMounted(() => {
         </select>
       </section>
       <section v-if="page === '列表' || (page === '资料' && query)">
-        <button class="entry record" v-for="r in rows" :key="r.key" @click="show(r)">
+        <div v-if="batch" class="batch-bar">
+          <button class="link" @click="cancelBatch">取消</button>
+          <button
+            class="link"
+            @click="checked = checked.length === rows.length ? [] : rows.map((r) => r.key)"
+          >
+            {{ checked.length && checked.length === rows.length ? '清空' : '全选' }}
+          </button>
+          <button class="primary" :disabled="!checked.length" @click="openGroups()">
+            移动 ({{ checked.length }})
+          </button>
+        </div>
+        <button
+          class="entry record"
+          v-for="r in rows"
+          :key="r.key"
+          :aria-pressed="batch ? checked.includes(r.key) : undefined"
+          @click="toggleRow(r)"
+        >
           <VaultIcon :name="r.category" />
           <span
             ><strong>{{ r.favorite ? '★ ' : '' }}{{ r.title }}</strong
-            ><small>{{
-              [r.category === 'account' ? groupOf(r, db.tabs) : '', state(r)].filter(Boolean).join(' · ')
-            }}</small></span
+            ><small>{{ [groupOf(r, db.tabs), state(r)].filter(Boolean).join(' · ') }}</small></span
           >
-          <VaultIcon name="arr" />
+          <strong v-if="batch">{{ checked.includes(r.key) ? '☑' : '☐' }}</strong
+          ><VaultIcon v-else name="arr" />
         </button>
         <div v-if="!rows.length" class="empty">
           <Mascot pose="check" /><strong>{{
-            query || filter || sub ? '暂无匹配资料' : '这里还没有资料'
+            query || filter || sub || groupFilter !== null ? '暂无匹配资料' : '这里还没有资料'
           }}</strong>
           <small v-if="kind && !readOnly">{{
             query || sub ? '试试更换关键词或筛选条件' : '点击右上角「新增」保存第一条'
@@ -1312,11 +1461,11 @@ onMounted(() => {
               <button v-else class="primary" :disabled="busy" @click="go()">完成</button>
             </div>
             <small class="review-hint">可直接修改。确认即加密保存，跳过的资料不会写入。</small>
-            <datalist id="import-groups"><option v-for="t in db.tabs" :value="t" /></datalist>
+
             <template v-for="i in pendingIndexes" :key="candidates[i]!.row.key">
               <ImportRow
                 :entry="candidates[i]!"
-                :groups="db.tabs"
+                :groups="groupsFor(db, groupScope(candidates[i]!.row))"
                 @skip="skipCandidate(i)"
                 :problem="invalidRow === i ? error : ''"
                 @input="invalidRow === i && (error = '')"
@@ -1363,11 +1512,11 @@ onMounted(() => {
               maxlength="100"
               placeholder="使用便于识别的别名，勿填秘密"
           /></label>
-          <div v-if="draft.category === 'account'" class="group-line">
+          <div class="group-line">
             <label v-if="!editGroup"
               >所属分组<select v-model="draft.group">
                 <option value="">未分组</option>
-                <option v-for="g in db.tabs">{{ g }}</option>
+                <option v-for="g in groupsFor(db, groupScope(draft))">{{ g }}</option>
               </select></label
             >
             <label v-else
@@ -1377,6 +1526,34 @@ onMounted(() => {
               {{ editGroup ? '取消' : '＋ 新建分组' }}
             </button>
           </div>
+          <LoginSource
+            v-if="fillAccount(draft)"
+            :key="sourceRevision"
+            :row="draft"
+            :items="db.items"
+            @apply="importLogin"
+          />
+          <details v-if="fillAccount(draft)" class="login-card">
+            <summary>
+              允许其他资料填入{{
+                availableFields(draft).length
+                  ? ' · ' +
+                    availableFields(draft)
+                      .map((k) => names[k])
+                      .join('、')
+                  : ''
+              }}
+            </summary>
+            <small>仅限本机资料库内使用。先填写下方账号或密码，再勾选需要开放的字段并保存。</small>
+            <label class="check" v-for="k in loginFields" :key="k">
+              <input
+                type="checkbox"
+                :disabled="!String(draft.data[k] ?? '').trim()"
+                :checked="availableFields(draft).includes(k)"
+                @change="setPermission(draft, k, ($event.target as HTMLInputElement).checked)"
+              />允许填入{{ names[k] }}
+            </label>
+          </details>
           <label v-for="f in fieldsInEditor" :key="f.key"
             >{{ displayField(draft.category, f, draft.data) }}
             <select v-if="f.options" v-model="draft.data[f.key]">
@@ -1401,6 +1578,7 @@ onMounted(() => {
             ></textarea>
             <input
               v-else-if="secret(draft.category, f.key)"
+              :readonly="f.key === 'password' && !!draft.pendingPassword"
               type="password"
               v-model="draft.data[f.key]"
               autocomplete="new-password"
@@ -1416,13 +1594,23 @@ onMounted(() => {
               v-model="draft.data[f.key]"
               :placeholder="f.placeholder"
             />
-            <button
-              type="button"
-              v-if="f.key === 'password' && draft.data.usage !== '设备 / 门锁'"
-              @click="draft.data.password = generatePassword(20, Object.values(passwordGroups))"
-            >
-              生成随机密码
-            </button>
+
+            <template v-if="f.key === 'password' && draft.data.usage !== '设备 / 门锁'">
+              <small v-if="draft.pendingPassword">{{
+                selected?.pendingPassword
+                  ? '请在资料详情处理待确认的新密码'
+                  : '加密保存后到详情复制新密码，原密码暂时保留'
+              }}</small>
+              <small v-else-if="editedPassword">密码已编辑。保存或撤销本次编辑后可分步改密。</small>
+              <button type="button" v-else @click="startMaker">随机生成强密码</button>
+              <button
+                type="button"
+                v-if="draft.pendingPassword && !selected?.pendingPassword"
+                @click="finishPassword(draft, false)"
+              >
+                撤销暂存
+              </button>
+            </template>
           </label>
           <label
             v-if="
@@ -1529,7 +1717,10 @@ onMounted(() => {
         </form>
       </section>
       <section class="detail" v-if="page === '详情' && selected">
-        <button class="link" @click="openTile(tileFor(selected, prefs))">‹ {{ rowLabel(selected) }}</button>
+        <button v-if="fromHealth" class="link" @click="inspectPasswords">‹ 返回密码安全检查</button>
+        <button v-else class="link" @click="openTile(tileFor(selected, prefs))">
+          ‹ {{ rowLabel(selected) }}
+        </button>
         <h1 class="section-title">
           <VaultIcon :name="selected.category" /><span>{{ selected.title }}</span
           ><CopyButton
@@ -1539,14 +1730,32 @@ onMounted(() => {
           />
           <button class="primary" v-if="!readOnly" @click="edit(selected)">编辑</button>
         </h1>
-        <button
-          class="entry"
-          v-if="selected.category === 'account' && !readOnly"
-          @click="openGroups(selected)"
-        >
+        <button class="entry" v-if="!readOnly" @click="openGroups(selected)">
           <span>分组 · {{ groupOf(selected, db.tabs) || '未分组' }}</span
           ><span class="link">移动分组</span>
         </button>
+        <div class="login-card" v-if="!readOnly && loginType(selected) && activeLogin(selected)">
+          <small v-if="availableFields(selected).length"
+            >允许其他资料填入 ·
+            {{
+              availableFields(selected)
+                .map((k) => names[k])
+                .join('、')
+            }}</small
+          >
+          <template v-if="selected.pendingPassword">
+            <strong>新密码待确认</strong>
+            <small>复制到对应网站或 APP 完成改密后再确认。下方仍为原密码。</small>
+            <button class="primary" @click="copyField('pending', selected.pendingPassword, true)">
+              {{ copied === 'pending' ? '已复制' : '复制新密码' }}
+            </button>
+            <div class="login-actions">
+              <button class="link" @click="resolvePending(false)">放弃新密码</button
+              ><button @click="resolvePending(true)">已改密，替换原密码</button>
+            </div>
+          </template>
+          <button v-else class="link" @click="startMaker">随机生成强密码</button>
+        </div>
         <button class="more-fields" v-if="protectedRow(selected)" @click="reveal">
           <VaultIcon name="eye" />
           {{ revealed ? '立即隐藏' : '验证后显示敏感信息' }}
@@ -1760,6 +1969,12 @@ onMounted(() => {
         @save="(value) => run(() => savePreferences(value))"
         @cancel="go('我的')"
       />
+      <PasswordHealth
+        v-if="page === '密码安全检查' && !readOnly"
+        :db="db"
+        @open="openById"
+        @back="go('我的')"
+      />
       <section class="profile" v-if="page === '我的'">
         <div class="profile-head">
           <Mascot pose="check" /><span
@@ -1769,6 +1984,10 @@ onMounted(() => {
         </div>
         <h2>个性设置</h2>
         <div class="menu-list">
+          <button @click="inspectPasswords">
+            <VaultIcon name="lock" /><span>密码安全检查<small>查看重复密码、弱密码和待确认改密</small></span
+            ><VaultIcon name="arr" />
+          </button>
           <button v-for="(setting, i) in settings" :key="setting" @click="go(setting)">
             <VaultIcon :name="['资料', 'document', 'note', '提醒'][i]" /><span>{{ setting }}</span
             ><VaultIcon name="arr" />
@@ -1890,19 +2109,19 @@ onMounted(() => {
         </nav>
       </footer>
       <div class="mask" v-if="groupPanel" @click.self="groupPanel = false">
-        <form class="panel sheet" @submit.prevent="updateGroup(tab, renaming, groupTarget)">
+        <form class="panel sheet" @submit.prevent="updateGroup(tab, renaming)">
           <h2>
-            {{ groupTarget ? '移动分组' : '管理分组'
+            {{ batch ? '移动 ' + checked.length + ' 条资料' : groupTarget ? '移动分组' : '管理分组'
             }}<button type="button" class="icon-button" aria-label="关闭" @click="groupPanel = false">
               <VaultIcon name="close" />
             </button>
           </h2>
-          <div v-if="groupTarget" class="choices">
+          <div v-if="moving" class="choices">
             <button
               type="button"
-              v-for="g in ['', ...db.tabs]"
-              :class="{ sel: g === groupOf(groupTarget, db.tabs) }"
-              @click="updateGroup(g, '', groupTarget)"
+              v-for="g in ['', ...groupNames]"
+              :class="{ sel: groupTarget && g === groupOf(groupTarget, db.tabs) }"
+              @click="updateGroup(g)"
             >
               {{ g || '未分组' }}
             </button>
@@ -1913,19 +2132,19 @@ onMounted(() => {
               }}<input v-model="tab" placeholder="分组名称" required maxlength="40"
             /></label>
             <button class="link" :disabled="busy || !tab.trim()">
-              {{ groupTarget ? '新建并移动' : renaming ? '保存' : '新建' }}
+              {{ moving ? '新建并移动' : renaming ? '保存' : '新建' }}
             </button>
           </div>
           <p v-if="error" class="error">{{ error }}</p>
-          <template v-if="!groupTarget">
-            <small v-if="db.tabs.length">移除分组会保留资料。</small>
-            <div v-for="(t, i) in db.tabs" class="row">
+          <template v-if="!moving">
+            <small v-if="groupNames.length">移除分组会保留资料。</small>
+            <div v-for="(t, i) in groupNames" class="row">
               <strong>{{ t }}</strong>
               <button
                 v-if="i"
                 type="button"
                 class="link"
-                @click="run(() => tabs([t, ...db!.tabs.filter((x) => x !== t)]))"
+                @click="run(() => tabs([t, ...groupNames.filter((x) => x !== t)]))"
               >
                 置顶
               </button>
@@ -1935,6 +2154,16 @@ onMounted(() => {
           </template>
         </form>
       </div>
+      <PasswordMaker
+        v-if="maker"
+        :stage="staging"
+        :busy="busy"
+        :error="error"
+        :copied="copied === 'generated'"
+        @cancel="maker = false"
+        @apply="applyPassword"
+        @copy="copyField('generated', $event, true)"
+      />
       <div v-if="auth" class="mask">
         <form class="panel" @submit.prevent="run(verify)">
           <h2>{{ auth }}</h2>

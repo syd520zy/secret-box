@@ -1021,3 +1021,119 @@ header:not(.step-head) > .icon-button:last-child {
 .detail .row .copy-button + .copy-button {
   margin-left: 0;
 }
+
+.batch-bar,
+.login-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  justify-content: space-between;
+}
+.batch-bar {
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+.record[aria-pressed='true'],
+.login-card {
+  background: var(--pale);
+  border: 2px solid #c5eafe;
+}
+.login-card {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 18px;
+}
+.login-card .link,
+.login-card .row {
+  margin: 0;
+}
+.login-card small,
+.sheet small,
+.health small {
+  display: block;
+  color: #466681;
+  margin: 5px 0;
+}
+.login-card .primary,
+.sheet .primary.confirm {
+  width: 100%;
+}
+.login-card progress {
+  width: 100%;
+  accent-color: #41aa38;
+}
+.login-actions button {
+  padding: 8px;
+  flex: 1 0 auto;
+}
+.pool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 6px;
+}
+.sheet .check {
+  margin: 3px 0;
+  min-height: 42px;
+  font-size: 14px;
+  gap: 7px;
+}
+.generated {
+  padding: 12px;
+  background: #eaf8ff;
+  border-radius: 14px;
+  margin: 10px 0;
+}
+.generated code {
+  word-break: break-all;
+  font-size: 17px;
+  user-select: none;
+}
+.sheet {
+  min-width: 0;
+}
+.sheet .row strong {
+  min-width: 50px;
+}
+.health summary {
+  min-height: 44px;
+}
+.health .panel {
+  margin: 12px 0;
+}
+.health .entry span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.editor input[readonly] {
+  background: #eaf8ff;
+  color: #436b82;
+}
+.mask {
+  overscroll-behavior: contain;
+  z-index: 5;
+}
+body:has(.mask) {
+  overflow: hidden;
+}
+
+.editor details.login-card {
+  background: var(--pale);
+  padding: 4px 12px;
+  margin: 10px 0;
+}
+.editor .login-card summary {
+  font-size: 14px;
+  color: var(--link);
+  min-height: 44px;
+  padding-block: 11px;
+}
+.editor .login-card .check {
+  margin: 4px 0;
+  font-size: 14px;
+  gap: 6px;
+  min-height: 44px;
+}

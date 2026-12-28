@@ -206,6 +206,8 @@ export type CurrencyAccount = { currency: string; number: string; routing: strin
 export type RecordItem = Omit<BackupManifest['items'][number], 'category'> & {
   category: Kind
   group?: string
+  quickFill?: ('username' | 'password')[]
+  pendingPassword?: string
   billingAddress?: string
   accounts?: CurrencyAccount[]
   completedExpiry?: string
@@ -229,6 +231,7 @@ export type Store = {
   items: RecordItem[]
   files: Record<string, string>
   tabs: string[]
+  groups?: Record<string, string[]>
   reminders: Reminder[]
   folders: BackupManifest['folders']
   // Preserve legacy metadata only inside old encrypted personal archives.
@@ -323,19 +326,68 @@ export function phoneMatch(a: RecordItem, b: RecordItem) {
   const key = phoneKey(phone.data.phone)
   return !!key && [account.data.username, account.data.bound_contact].some((v) => phoneKey(v) === key)
 }
-export function groupOf(row: RecordItem, tabs: string[]) {
-  return row.group ?? (tabs.find((t) => t.toLowerCase() === row.data.platform?.toLowerCase()) || '')
+export function groupScope(row: RecordItem) {
+  return row.category === 'note' && row.templateId ? row.templateId : row.category
 }
-export function renameGroup(db: Store, from: string, to: string) {
+export function groupsFor(db: Store, id: string) {
+  return id === 'account' ? db.tabs : (db.groups?.['group:' + id] ?? [])
+}
+export function setGroups(db: Store, id: string, names: string[]) {
+  if (id === 'account') db.tabs = names
+  else db.groups = { ...db.groups, ['group:' + id]: names }
+}
+export function groupOf(row: RecordItem, tabs: string[]) {
+  return (
+    row.group ??
+    ((row.category === 'account' && tabs.find((t) => t.toLowerCase() === row.data.platform?.toLowerCase())) ||
+      '')
+  )
+}
+export function renameGroup(db: Store, from: string, to: string, id = 'account') {
   const name = to.trim()
-  if (name.length > 40 || (name && db.tabs.some((t) => t !== from && t.toLowerCase() === name.toLowerCase())))
+  const groups = groupsFor(db, id)
+  if (name.length > 40 || (name && groups.some((t) => t !== from && t.toLowerCase() === name.toLowerCase())))
     throw Error('分组名重复或过长')
   if (from) {
-    for (const row of db.items)
-      if (row.category === 'account' && groupOf(row, db.tabs) === from) row.group = name
-    db.tabs = db.tabs.map((t) => (t === from ? name : t)).filter(Boolean)
-  } else if (name) db.tabs.push(name)
+    if (!groups.includes(from)) throw Error('分组已变更')
+    for (const row of db.items) if (groupScope(row) === id && groupOf(row, db.tabs) === from) row.group = name
+    setGroups(db, id, groups.map((t) => (t === from ? name : t)).filter(Boolean))
+  } else if (name) setGroups(db, id, [...groups, name])
   else throw Error('请输入分组名')
+}
+export function ensureGroup(db: Store, id: string, to: string) {
+  const name = to.trim()
+  if (!name) return ''
+  const known = groupsFor(db, id).find((t) => t.toLowerCase() === name.toLowerCase())
+  if (known) return known
+  renameGroup(db, '', name, id)
+  return name
+}
+export function moveGroup(db: Store, id: string, keys: string[], to: string) {
+  const chosen = new Set(keys)
+  const rows = db.items.filter((r) => chosen.has(r.key))
+  if (!rows.length || rows.length !== chosen.size || rows.some((r) => groupScope(r) !== id))
+    throw Error('请选择同一分类中的资料')
+  const name = ensureGroup(db, id, to)
+  for (const r of rows) {
+    r.group = name
+    r.updated_at = new Date().toISOString()
+  }
+  return name
+}
+export function validateGroups(db: Store) {
+  const valid = (list: unknown) =>
+    Array.isArray(list) && list.every((s) => typeof s === 'string' && s.length <= 40)
+  if (
+    !valid(db.tabs) ||
+    (db.groups !== undefined &&
+      (!db.groups ||
+        typeof db.groups !== 'object' ||
+        Array.isArray(db.groups) ||
+        Object.entries(db.groups).some(([id, v]) => !id.startsWith('group:') || !valid(v)))) ||
+    db.items.some((r) => r.group !== undefined && typeof r.group !== 'string')
+  )
+    throw Error('分组格式不正确')
 }
 export function today(d = new Date()) {
   return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)

@@ -1,5 +1,14 @@
 import { recognize, splitText, type Source } from './intake'
-import { deadline, strings, verifySeed, type Kind, type RecordItem, type Store } from './model'
+import {
+  groupScope,
+  ensureGroup,
+  deadline,
+  strings,
+  verifySeed,
+  type Kind,
+  type RecordItem,
+  type Store,
+} from './model'
 import { applyReminderDefaults, type Preferences } from './preferences'
 import { photoBytes } from './html-note'
 import { digest } from '../src/utils/backup-format'
@@ -72,7 +81,7 @@ export async function prepareBatch(
 ) {
   const files = { ...db.files }
   const additions: RecordItem[] = []
-  const tabs = [...db.tabs]
+  const grouping = { ...db, items: [] }
   const keys = new Set(db.items.map((r) => r.key))
   let bytesUsed = 0
   for (const i of indexes) {
@@ -82,14 +91,9 @@ export async function prepareBatch(
       const r: RecordItem = JSON.parse(JSON.stringify(c.row))
       if (keys.has(r.key)) throw Error('这条资料已保存')
       keys.add(r.key)
+      delete r.quickFill
       prepareRecord(r)
-      if (r.category === 'account' && r.group) {
-        const name = r.group.trim()
-        if (name.length > 40) throw Error('分组名请控制在 40 字以内')
-        const existing = tabs.find((t) => t.toLowerCase() === name.toLowerCase())
-        r.group = existing || name
-        if (!existing && name) tabs.push(name)
-      }
+      if (r.group) r.group = ensureGroup(grouping, groupScope(r), r.group)
       if (c.preserve && r.category !== 'wallet' && r.category !== 'note') {
         if (c.source.raw.length > 10000 || r.custom_fields.length >= 50)
           throw Error('原文过长或自定义字段已满')
@@ -132,5 +136,5 @@ export async function prepareBatch(
     }
   }
   if (!additions.length) throw Error('没有待确认的资料')
-  return { ...db, tabs, files, items: [...additions, ...db.items] }
+  return { ...grouping, files, items: [...additions, ...db.items] }
 }

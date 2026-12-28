@@ -69,8 +69,13 @@ function choose(event: Event) {
           >{{ samePlatform && !more ? '名称 / 平台' : '名称'
           }}<input v-model="name" required maxlength="100" autocomplete="off"
         /></label>
-        <label v-if="row.category === 'account' && (more || groups.length)"
-          >分组<input v-model="row.group" maxlength="40" list="import-groups" placeholder="选择或新建"
+        <datalist :id="'import-groups-' + index"><option v-for="t in groups" :value="t" /></datalist>
+        <label
+          >分组<input
+            v-model="row.group"
+            maxlength="40"
+            :list="'import-groups-' + index"
+            placeholder="选择或新建"
         /></label>
         <label v-for="f in fields" :key="f.key">
           {{ displayField(row.category, f, row.data) }}

@@ -9,7 +9,18 @@ import {
   passwordMaterial,
   type Envelope,
 } from '../src/utils/vault-crypto'
-import { labels, empty, schedules, strings, subset, type Selection, type Store, type Kind } from './model'
+import { validateCredentials } from './logins'
+import {
+  validateGroups,
+  labels,
+  empty,
+  schedules,
+  strings,
+  subset,
+  type Selection,
+  type Store,
+  type Kind,
+} from './model'
 
 export const MAX = 32 * 1024 * 1024
 const utf8 = new TextEncoder()
@@ -44,6 +55,8 @@ export async function unlock(snap: Snapshot, raw: Uint8Array) {
     clear = await decryptBytes(key, snap.body, snap.salt, 'offline-store')
   try {
     const db = JSON.parse(new TextDecoder().decode(clear)) as Store
+    validateGroups(db)
+    validateCredentials(db)
     if (db.preferences) db.preferences = preferences(db.preferences, true)
     return { session: { header: { salt: snap.salt, wrapped: snap.wrapped }, raw, key }, db }
   } finally {
@@ -86,6 +99,7 @@ type Local = BackupManifest & {
   recipient?: string
   preferences?: Store['preferences']
   tabs?: string[]
+  groups?: Store['groups']
   contacts?: Store['contacts']
 }
 // A prefix also prevents pre-offline H5 clients from treating these as ordinary AXB exports.
@@ -100,6 +114,7 @@ export async function exportPackage(db: Store, password: string, selection?: Sel
     exported_at: new Date().toISOString(),
     preferences: selection ? undefined : db.preferences,
     tabs: db.tabs,
+    groups: db.groups,
     contacts: db.contacts,
     reminders: db.reminders,
     folders: db.folders,
@@ -145,6 +160,7 @@ export async function restore(bytes: Uint8Array, password: string) {
     if (local) {
       if (m.contacts?.length) db.contacts = m.contacts
       db.tabs = m.tabs || []
+      if (m.scope === 'personal' && m.groups !== undefined) db.groups = m.groups
       if (m.scope === 'personal' && m.preferences) db.preferences = preferences(m.preferences, true)
     }
     for (const r of m.items) {
@@ -159,6 +175,8 @@ export async function restore(bytes: Uint8Array, password: string) {
       })
       for (const f of r.files) db.files[f.entry] = encode64(await unpacked.file(f.entry))
     }
+    validateGroups(db)
+    validateCredentials(db)
     schedules(db)
     return { db, scope: m.scope || 'personal', recipient: m.recipient }
   } finally {

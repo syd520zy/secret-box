@@ -2,7 +2,7 @@ param(
  [string]$Platform = "$env:ANDROID_HOME/platforms/android-35",
  [string]$Tools = "$env:ANDROID_HOME/build-tools/35.0.0",
  [ValidateSet("vault","helper","all")][string]$Target = "all",
- [string]$OutputDirectory = "$PSScriptRoot/out/0.3.7",
+ [string]$OutputDirectory = "$PSScriptRoot/out/0.3.8",
  [string]$DefaultRelay = "",
  [string]$Keystore,
  [string]$KeyAlias = "anxin"
@@ -40,8 +40,8 @@ try {
    foreach ($inputFile in (Get-ChildItem -Path "$src/*.java","$src/AndroidManifest.xml")) {
      $sourceText=[IO.File]::ReadAllText($inputFile.FullName)
      if($tag -eq 'test'){
-       $sourceText=$sourceText.Replace('cn.anxin.local','cn.anxin.local.trial037').Replace('cn.anxin.courier','cn.anxin.courier.trial037')
-       if($module -eq "helper"){$sourceText=$sourceText -replace '(android:label="[^"]+)"','$1 0.3.7"'}
+       $sourceText=$sourceText.Replace('cn.anxin.local','cn.anxin.local.trial038').Replace('cn.anxin.courier','cn.anxin.courier.trial038')
+       if($module -eq "helper"){$sourceText=$sourceText -replace '(android:label="[^"]+)"','$1 0.3.8"'}
      }
      $sourceText=$sourceText.Replace('String DEFAULT_BASE = "";',('String DEFAULT_BASE = "'+$DefaultRelay+'";'))
      [IO.File]::WriteAllText((Join-Path $generated $inputFile.Name),$sourceText,[Text.UTF8Encoding]::new($false))
