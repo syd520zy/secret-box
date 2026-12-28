@@ -1,6 +1,6 @@
 param(
  [string]$Tools="$env:ANDROID_HOME/build-tools/35.0.0",
- [string]$OutputDirectory="$PSScriptRoot/out/0.3.9",
+ [string]$OutputDirectory="$PSScriptRoot/out/0.3.10",
  [ValidateSet("test","release")][string]$Tag="test",
  [ValidatePattern('^emulator-[0-9]+$')][string]$Emulator,
  [string]$Adb="adb.exe"
@@ -29,7 +29,7 @@ if ($LASTEXITCODE -or ($manifest -match 'INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL
 $other=& "$Tools/aapt.exe" dump permissions $helper
 if ($LASTEXITCODE -or !($other -match 'INTERNET') -or !($other -match 'READ_SNAPSHOT')) {throw "Incorrect helper permissions"}
 if (!($other -match 'android\.permission\.USE_BIOMETRIC')) {throw "Missing helper check-in permission"}
-if ($Tag -eq 'test' -and (!($manifest -match 'cn\.anxin\.local\.trial039\.READ_SNAPSHOT') -or !($other -match 'cn\.anxin\.local\.trial039\.READ_SNAPSHOT'))) {throw "Trial conflicts with previous release"}
+if ($Tag -eq 'test' -and (!($manifest -match 'cn\.anxin\.local\.trial0310\.READ_SNAPSHOT') -or !($other -match 'cn\.anxin\.local\.trial0310\.READ_SNAPSHOT'))) {throw "Trial conflicts with previous release"}
 $tree=& "$Tools/aapt.exe" dump xmltree $helper AndroidManifest.xml
 if ($LASTEXITCODE -or !($tree -match 'courier.*\.recovered') -or !($tree -match '\.Recovery"')) {throw "Missing native restore entry points"}
 $archive=[IO.Compression.ZipFile]::OpenRead($vault)
@@ -66,7 +66,7 @@ if ($Emulator) {
  if ($Tag -ne 'test' -or (& $Adb -s $Emulator shell getprop ro.kernel.qemu) -ne '1') {
    throw "Startup smoke test requires a disposable Android emulator with the trial APK installed"
  }
- $package="cn.anxin.local.trial039"
+ $package="cn.anxin.local.trial0310"
  $status=& $Adb -s $Emulator shell am start -W -n "$package/.Vault"
  if ($LASTEXITCODE -or !($status -match 'Status: ok')) {throw "Vault did not launch"}
  # An empty WebView can also return Status: ok. Check the rendered form without logging its contents.

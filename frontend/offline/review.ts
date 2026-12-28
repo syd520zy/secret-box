@@ -1,4 +1,5 @@
 import { parseLunar, nextLunar, lunarCalendar } from './lunar'
+import { structured } from './structured'
 import { recognize, splitText, type Source } from './intake'
 import {
   groupScope,
@@ -61,6 +62,9 @@ export function prepareRecord(r: RecordItem) {
 
 export function candidate(source: Source, hint: Kind | 'auto', prefs: Preferences, photoCount: number) {
   const { row, warnings } = recognize(source, hint, prefs.aliases)
+  return draft(source, row, warnings, prefs, photoCount)
+}
+function draft(source: Source, row: RecordItem, warnings: string[], prefs: Preferences, photoCount: number) {
   const keys = Object.keys(row.data)
   applyReminderDefaults(row, prefs)
   if (row.category === 'wallet' && !keys.includes('seed')) keys.push('seed')
@@ -72,6 +76,8 @@ export function candidate(source: Source, hint: Kind | 'auto', prefs: Preference
 }
 export type Candidate = ReturnType<typeof candidate>
 export function reviewText(text: string, hint: Kind | 'auto', prefs: Preferences, photoCount: number) {
+  const entries = structured(text)
+  if (entries) return entries.map(({ source, row, warnings }) => draft(source, row, warnings, prefs, 0))
   return splitText(text, prefs.aliases).map((s) => candidate(s, hint, prefs, photoCount))
 }
 export function included(rows: (Candidate | null)[], index?: number) {
