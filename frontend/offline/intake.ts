@@ -27,7 +27,12 @@ const extra: Partial<Record<Kind, Record<string, string[]>>> = {
     billing: ['账单地址', '卡账单地址'],
     holder_name: ['卡主', '持有人'],
   },
-  account: { platform: ['APP', '平台名称', '应用'], username: ['登录名', '登录账号'], channel: ['渠道'] },
+  account: {
+    platform: ['APP', '平台名称', '应用'],
+    username: ['登录名', '登录账号'],
+    channel: ['渠道'],
+    bound_contact: ['手机号', '手机号码', '绑定手机号'],
+  },
   exchange: {
     platform: ['交易所'],
     uid: ['用户ID'],
@@ -43,6 +48,8 @@ const extra: Partial<Record<Kind, Record<string, string[]>>> = {
     port: ['端口'],
     password: ['密码', 'SSH密码'],
     renew: ['到期日', '到期时间'],
+    advance: ['提前提醒天数'],
+    time: ['提醒时间', '通知时间'],
     region: ['区域'],
     os: ['系统'],
     spec: ['配置'],
@@ -56,6 +63,7 @@ const extra: Partial<Record<Kind, Record<string, string[]>>> = {
     last: ['上次保号时间'],
     due: ['保号时间', '保号日期', '到期时间', '续费时间', '续费日期'],
     advance: ['提前提醒天数'],
+    time: ['提醒时间', '通知时间'],
   },
   address: {
     street: ['详细地址', '街道地址', '街道'],
@@ -105,7 +113,7 @@ const standalone = new Set([
   '面板地址',
   'ssh',
 ])
-// Honor Notes uses a person heading, one or more policy headings and annual payment lines.
+// Group policies by the person heading and annual payment lines when present.
 function policyGroups(block: string): Source[] {
   const rows: Source[] = []
   let person = '',
@@ -240,25 +248,20 @@ export function splitText(input: string): Source[] {
 function guess(pairs: [string, string][], raw: string): Kind {
   const keys = pairs.map(([k]) => norm(k)).filter(Boolean)
   if (keys.includes('助记词')) return 'wallet'
-  if (keys.some((k) => ['交易所', '资金密码', '链上地址', '登录信息'].includes(k))) return 'exchange'
+  if (keys.some((k) => ['交易所', '资金密码', '链上地址', '交易所信息'].includes(k))) return 'exchange'
   if (keys.some((k) => ['虚拟卡号', '卡号', '银行卡', '卡账单地址'].includes(k))) return 'card'
   if (keys.some((k) => ['身份证', '身份证号', '证件号码'].includes(k))) return 'document'
   if (keys.some((k) => ['公网ip', 'ssh端口', 'ssh用户名', 'ssh密码'].includes(k))) return 'vps'
-  if (
-    keys.some((k) =>
-      [
-        '保号周期',
-        '保号日期',
-        '保号要求',
-        '上次保号时间',
-        '手机号',
-        '手机号码',
-        '激活时间',
-        '激活日期',
-      ].includes(k),
-    )
-  )
+  const has = (...names: string[]) => names.some((k) => keys.includes(norm(k)))
+  if (has('保号周期', '保号日期', '保号要求', '上次保号时间', '激活时间', '激活日期', '保号天数', '保号时间'))
     return 'phone'
+  // A phone number may be a login contact. A generic login label alone cannot identify an exchange.
+  if (
+    has('平台', '平台名称', 'APP', '应用', '软件', '网站', '网址', '软件/网站') &&
+    has('登录信息', '账号', '帐号', '用户名', '邮箱', '登录名', '登录账号', '密码', '手机号', '手机号码')
+  )
+    return 'account'
+  if (has('手机号', '手机号码')) return 'phone'
   const base = detectCategory(raw)
   const scores = kinds.map((kind) => ({ kind, n: keys.filter((k) => maps.get(kind)!.has(k)).length }))
   const best = Math.max(...scores.map((s) => s.n))

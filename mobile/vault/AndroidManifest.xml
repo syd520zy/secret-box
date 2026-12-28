@@ -1,11 +1,15 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.anxin.local" android:versionCode="5" android:versionName="0.3.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.anxin.local" android:versionCode="7" android:versionName="0.3.4">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
  <uses-permission android:name="cn.anxin.local.READ_SNAPSHOT"/>
- <queries><package android:name="cn.anxin.courier"/></queries>
+ <queries>
+  <package android:name="cn.anxin.courier"/>
+  <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
+  <intent><action android:name="android.intent.action.CREATE_NOTE"/></intent>
+ </queries>
  <permission android:name="cn.anxin.local.READ_SNAPSHOT" android:protectionLevel="signature"/>
  <application android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/exclude" android:usesCleartextTraffic="false" android:label="安心匣" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <provider android:name=".BundledPlugin" android:authorities="cn.anxin.local.install" android:exported="false" android:grantUriPermissions="true"/>

@@ -85,3 +85,22 @@ test('Mixed separators, CSV quoting, invalid values and unknown labels need revi
   assert.throws(() => splitText('x'.repeat(100001)))
   assert.throws(() => splitText(Array(101).fill('x').join('\n---\n')))
 })
+
+test('Login details and contact numbers are not exclusive to exchanges and SIMs', () => {
+  const [mail, other, sim, exchange] = parse(
+    '平台：示例邮箱\n登录信息：fixture\n---\n平台：示例站\n账号：test\n手机号：00000000\n---\n平台：运营商\n手机号：00000000\n保号周期：30天\n---\n交易所：示例站\n登录信息：fixture',
+  )
+  assert.equal(mail.row.category, 'account')
+  assert.equal(mail.row.custom_fields[0].kind, 'hidden')
+  assert.equal(other.row.category, 'account')
+  assert.equal(other.row.data.bound_contact, '00000000')
+  assert.equal(sim.row.category, 'phone')
+  assert.equal(exchange.row.category, 'exchange')
+})
+test('Phone and server reminders import their local time and lead days', () => {
+  for (const who of ['公网 IP：192.0.2.1', '手机号：00000000']) {
+    const [result] = parse(who + '\n提醒时间：12:30\n提前提醒天数：3')
+    assert.equal(result.row.data.time, '12:30')
+    assert.equal(result.row.data.advance, '3')
+  }
+})

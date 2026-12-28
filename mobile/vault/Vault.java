@@ -37,7 +37,8 @@ public final class Vault extends Activity {
     private void receiveText(Intent intent){
         if(!Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType()))return;
         try {
-            String text=intent.getStringExtra(Intent.EXTRA_TEXT);
+            CharSequence value=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            String text=value==null?null:value.toString();
             if(text==null || text.isEmpty() || text.length()>100000){
                 toast("仅可接收 10 万字以内的纯文字");return;
             }
@@ -192,7 +193,41 @@ public final class Vault extends Activity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         }catch(Exception e){recoverAfterInstall=false;toast("助手签名校验失败或系统不支持安装");}
     }
+    // Discover candidates only when requested. Never send the draft to a share target.
+    private void chooseNotesApp(){
+        android.content.pm.PackageManager pm=getPackageManager();
+        java.util.LinkedHashMap<String,String> apps=new java.util.LinkedHashMap<>();
+        Intent create=new Intent("android.intent.action.CREATE_NOTE");
+        Intent share=new Intent(Intent.ACTION_SEND).setType("text/plain");
+        for(Intent query:new Intent[]{create,share}){
+            for(android.content.pm.ResolveInfo info:pm.queryIntentActivities(query,0)){
+                android.content.pm.ApplicationInfo app=info.activityInfo.applicationInfo;
+                String pkg=app.packageName;
+                if(pkg.equals(getPackageName())||apps.containsKey(pkg)||!info.activityInfo.exported)continue;
+                String name=app.loadLabel(pm).toString().replaceAll("[\\p{Cntrl}]+"," ").trim();
+                if(query==share&&!name.toLowerCase(java.util.Locale.ROOT).matches(".*(笔记|筆記|记事|記事|便签|便箋|便簽|备忘|備忘|随记|note|memo|keep|메모|노트|メモ).*"))continue;
+                if(pm.getLaunchIntentForPackage(pkg)!=null)apps.put(pkg,name);
+            }
+        }
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("本机笔记分享")
+            .setNegativeButton("取消",null);
+        if(apps.isEmpty()){
+            dialog.setMessage("请打开常用的笔记应用，选中笔记，选择分享为文字，再选择安心匣。也可直接粘贴多行文字。");
+        }else{
+            String[] packages=apps.keySet().toArray(new String[0]);
+            dialog.setItems(apps.values().toArray(new String[0]),(d,i)->{
+                Intent launch=pm.getLaunchIntentForPackage(packages[i]);
+                if(launch!=null){
+                    try{startActivity(launch);return;}
+                    catch(ActivityNotFoundException|SecurityException ignored){}
+                }
+                toast("无法打开，请从笔记应用分享文字到安心匣");
+            });
+        }
+        dialog.show();
+    }
     private final class Local {
+        @JavascriptInterface public void openLocalNotes(){runOnUiThread(Vault.this::chooseNotesApp);}
         @JavascriptInterface public boolean hasText(){return sharedText!=null;}
         @JavascriptInterface public String takeText(){String text=sharedText;sharedText=null;return text==null?"":text;}
         @JavascriptInterface public void discardText(){sharedText=null;}

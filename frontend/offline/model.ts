@@ -35,6 +35,10 @@ const account = [
   region,
   text('registered', '注册日期', 'date'),
 ]
+const reminderFields = [
+  text('advance', '提前天数', 'number', '默认提前 7 天'),
+  text('time', '提醒时间（默认 09:00）', 'time'),
+]
 const more: Partial<Record<Kind, Field[]>> = {
   card: [
     region,
@@ -68,8 +72,7 @@ const more: Partial<Record<Kind, Field[]>> = {
     text('last', '上次有效操作', 'date'),
     text('days', '每隔多少天保号', 'number'),
     text('due', '固定截止日（未填周期时）', 'date'),
-    text('advance', '提前天数', 'number'),
-    text('time', '提醒时间', 'time'),
+    ...reminderFields,
   ],
   exchange: [
     ...fields.account,
@@ -99,6 +102,7 @@ const more: Partial<Record<Kind, Field[]>> = {
     text('maintenance', '用途、保活及备份记录', 'textarea'),
     text('price', '购买日期及费用'),
     text('renew', '续费日期', 'date'),
+    ...reminderFields,
   ],
   wallet: [
     text('network', '网络名称'),
@@ -110,6 +114,11 @@ const more: Partial<Record<Kind, Field[]>> = {
 export function schema(kind: Kind): Field[] {
   const base = Object.prototype.hasOwnProperty.call(categories, kind) ? fields[kind as Category] : []
   return [...base, ...(more[kind] || [])]
+}
+export function filterOptions(kind: Kind) {
+  return schema(kind)
+    .filter((f) => f.key === 'status' || f.key === 'channel')
+    .flatMap((f) => f.options || [])
 }
 export function secret(kind: Kind, key: string) {
   return (
@@ -146,7 +155,7 @@ export type Store = {
 }
 export type Selection = { grants: Record<string, string[]> }
 export function empty(): Store {
-  return { items: [], files: {}, tabs: ['Gmail', 'Apple ID'], reminders: [], folders: [] }
+  return { items: [], files: {}, tabs: [], reminders: [], folders: [] }
 }
 export function item(category: Kind): RecordItem {
   const now = new Date().toISOString()
@@ -227,6 +236,12 @@ export function plus(date: string, n: number) {
 }
 export function deadline(row: RecordItem) {
   const d = row.data
+  if (
+    (row.category === 'phone' || row.category === 'vps') &&
+    d.advance &&
+    (!Number.isInteger(+d.advance) || +d.advance < 0 || +d.advance > 365)
+  )
+    throw Error('提前天数应为 0～365')
   if (row.category === 'phone') {
     if (d.days) {
       if (!Number.isInteger(+d.days) || +d.days < 1 || +d.days > 36500 || !(d.last || d.activated))

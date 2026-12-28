@@ -16,7 +16,9 @@ test('Private notes mask the body and additional notes and exclude them from sea
 test('offline calendar export uses UTC seconds and permits only a date in the description', () => {
   const start = Date.parse('2026-12-28T07:54:00Z')
   const text = new TextDecoder().decode(m.calendarFile(start, '2026-12-28', start + 807))
-  assert.ok(text.includes('DTSTAMP:20261228T075400Z\r\nDTSTART:20261228T075400Z\r\nDTEND:20261228T080900Z\r\n'))
+  assert.ok(
+    text.includes('DTSTAMP:20261228T075400Z\r\nDTSTART:20261228T075400Z\r\nDTEND:20261228T080900Z\r\n'),
+  )
   assert.ok(text.includes('SUMMARY:安心匣待办\r\nDESCRIPTION:请解锁查看事项，截止 2026-12-28\r\n'))
   assert.throws(() => m.calendarFile(start, '2026-12-28\r\nSUMMARY:private'))
 })
@@ -185,4 +187,31 @@ test('Numeric phone fields from mobile controls round-trip through AXB as text',
   const result = await s.restore(await s.exportPackage(db, pass), pass)
   assert.equal(result.db.items[0].data.days, '90')
   assert.equal(m.schedules(result.db)[0].advance_days, 0)
+})
+
+test('New vaults start neutral, existing user tabs survive backup and card filters only show their own options', async () => {
+  const db = m.empty()
+  assert.deepEqual(db.tabs, [])
+  db.tabs = ['Personal', 'Work']
+  assert.deepEqual((await s.restore(await s.exportPackage(db, pass), pass)).db.tabs, db.tabs)
+  assert.deepEqual(m.filterOptions('card'), m.schema('card').find((f) => f.key === 'status').options)
+  assert.ok(m.filterOptions('account').includes('网站'))
+})
+test('Phone and VPS reminders accept configurable lead days and local time, including same-day', () => {
+  for (const kind of ['phone', 'vps']) {
+    const row = m.item(kind),
+      db = m.empty()
+    db.items.push(row)
+    row.data[kind === 'phone' ? 'due' : 'renew'] = '2030-01-01'
+    assert.equal(m.schedules(db)[0].advance_days, 7)
+    for (const key of ['advance', 'time']) assert.ok(m.schema(kind).find((f) => f.key === key))
+    row.data.advance = '0'
+    row.data.time = '18:30'
+    assert.equal(m.schedules(db)[0].advance_days, 0)
+    assert.equal(m.schedules(db)[0].time, '18:30')
+    for (const day of ['-1', 'bad', '1.5', '366']) {
+      row.data.advance = day
+      assert.throws(() => m.deadline(row), /提前天数/)
+    }
+  }
 })

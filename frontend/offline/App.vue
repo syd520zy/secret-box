@@ -6,6 +6,7 @@ import {
   strings,
   verifySeed,
   schema,
+  filterOptions,
   secret,
   search,
   links,
@@ -42,9 +43,20 @@ import { generatePassword, passwordGroups } from '../src/utils/credentials'
 import { splitText, recognize, readWordText, maxText, type Source } from './intake'
 import { htmlNote, photoBytes } from './html-note'
 
-declare const __ICONS__: Record<string, string>
-const icons = __ICONS__
+import Mascot from './Mascot.vue'
+import VaultIcon from './VaultIcon.vue'
 const bridge = (window as any).Offline
+const ordered: Kind[] = ['card', 'account', 'phone', 'insurance', 'document', 'note', 'wallet', 'vps']
+const tiles = [...new Set([...ordered, ...(Object.keys(labels) as Kind[])])]
+const units: Partial<Record<Kind, string>> = {
+  card: '张',
+  phone: '个',
+  wallet: '个',
+  vps: '台',
+  insurance: '份',
+  document: '份',
+  contract: '份',
+}
 const pluginReady = ref(Boolean(bridge?.hasHelper?.()))
 function navigate(p: string) {
   if (p === '助手') bridge?.plugin('backup')
@@ -84,12 +96,42 @@ const seedRepeat = ref('')
 const inputText = ref('')
 const photos = shallowRef<string[]>([])
 const chosenPhotos = ref<number[]>([])
-const candidates = ref<{ source: Source; kind: Kind; title: string; saved: boolean }[]>([])
+const sourceStep = ref<'choose' | 'text' | 'notes'>('choose')
+const filePicker = ref<HTMLInputElement>()
+const candidates = ref<{ source: Source; kind: Kind; summary: string; saved: boolean; skipped: boolean }[]>(
+  [],
+)
+const savedCount = computed(() => candidates.value.filter((c) => c.saved).length)
+function summarize(row: RecordItem) {
+  const digits =
+    row.category === 'card'
+      ? row.data.number?.replace(/[ -]/g, '')
+      : row.category === 'phone'
+        ? row.data.phone?.replace(/[+ -]/g, '')
+        : ''
+  if (digits && /^\d{8,19}$/.test(digits)) return '尾号 ···· ' + digits.slice(-4)
+  return '已识别 ' + (Object.values(row.data).filter(Boolean).length + row.custom_fields.length) + ' 个字段'
+}
+function reviseKind(i: number) {
+  const c = candidates.value[i]
+  c.summary = summarize(recognize(c.source, c.kind).row)
+}
+function chooseNotes() {
+  sourceStep.value = 'notes'
+  bridge?.openLocalNotes?.()
+}
+function returnToSource() {
+  error.value = notice.value = ''
+  if (candidates.value.length && !savedCount.value) candidates.value = []
+  else clearImport()
+  window.scrollTo(0, 0)
+}
 const reviewing = ref<number>()
 const reviewWarnings = ref<string[]>([])
 const hint = ref<Kind | 'auto'>('auto')
 const shared = ref(false)
 function clearImport() {
+  sourceStep.value = 'choose'
   photos.value = []
   chosenPhotos.value = []
   inputText.value = ''
@@ -103,6 +145,7 @@ function receiveText() {
   shared.value = true
   if (db.value && page.value === '资料' && !auth.value) {
     go('识别')
+    sourceStep.value = 'text'
     inputText.value = bridge.takeText()
     shared.value = false
   }
@@ -141,13 +184,15 @@ async function importText(e: Event) {
       note.images.length +
       ' 张内嵌图片。' +
       (note.ignored ? '跳过 ' + note.ignored + ' 张外链或不支持的图片。' : '')
+  sourceStep.value = 'text'
   inputText.value = text
+  window.scrollTo(0, 0)
 }
 function recognizeInput() {
   return run(async () => {
     candidates.value = splitText(inputText.value).map((source) => {
       const { row } = recognize(source, hint.value)
-      return { source, kind: row.category, title: row.title, saved: false }
+      return { source, kind: row.category, summary: summarize(row), saved: false, skipped: false }
     })
     window.scrollTo(0, 0)
   })
@@ -600,11 +645,6 @@ async function change(row: RecordItem, remove = false) {
     throw Error('请勿把助记词放入资料名称')
   if (Object.values(r.data).some((v) => v.length > 10000)) throw Error('字段太长，请改用附件')
   if (!r.title || r.title.length > 100) throw Error('名称需为 1～100 字')
-  if (
-    r.category === 'phone' &&
-    (!Number.isInteger(+r.data.advance || 0) || +(r.data.advance || 0) < 0 || +(r.data.advance || 0) > 365)
-  )
-    throw Error('提前天数应为 0～365')
   deadline(r)
   if (r.category === 'wallet' && page.value === '编辑')
     verifySeed(r.data.seed, seedRepeat.value, selected.value?.data.seed)
@@ -646,7 +686,8 @@ async function change(row: RecordItem, remove = false) {
   if (reviewing.value !== undefined && row === draft.value) {
     const c = candidates.value[reviewing.value]
     c.saved = true
-    c.title = r.title
+    c.summary = ''
+    inputText.value = ''
     c.source = { raw: '' }
     notice.value = '已加密保存到' + labels[r.category]
     backToCandidates()
@@ -774,10 +815,32 @@ onMounted(() => {
 })
 </script>
 <template>
-  <main>
-    <header>
-      <b class="logo">匣</b><strong>安心匣</strong><small>{{ readOnly ? '只读' : '离线版' }}</small
-      ><button v-if="db" @click="lock()">锁定</button>
+  <main :class="{ home: db && page === '资料', standalone: !db || page === '识别' || page === '编辑' }">
+    <header v-if="db && page === '资料'" class="home-head">
+      <h1>我的资料</h1>
+      <small>{{ readOnly ? '只读' : '本机离线' }}</small
+      ><Mascot pose="home" />
+      <button class="icon-button" @click="lock()" aria-label="锁定"><VaultIcon name="lock" /></button>
+    </header>
+    <header v-else-if="db && page === '识别'" class="step-head">
+      <button
+        v-if="sourceStep === 'choose' || savedCount"
+        class="icon-button"
+        @click="go()"
+        aria-label="关闭"
+      >
+        <VaultIcon name="close" />
+      </button>
+      <button v-else class="icon-button" @click="returnToSource" aria-label="返回">
+        <VaultIcon name="back" />
+      </button>
+      <h1>{{ candidates.length ? '核对信息' : '一键信息新增' }}</h1>
+      <button class="icon-button" @click="lock()" aria-label="锁定"><VaultIcon name="lock" /></button>
+    </header>
+    <header v-else>
+      <b class="logo"><VaultIcon name="lock" /></b><strong>安心匣</strong
+      ><small>{{ readOnly ? '只读' : '本机离线' }}</small>
+      <button v-if="db" @click="lock()">锁定</button>
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice && !reviewed" class="notice">{{ notice }}</p>
@@ -855,21 +918,30 @@ onMounted(() => {
     </section>
     <template v-if="db">
       <section v-if="page === '资料'">
-        <h1>我的资料<button v-if="!readOnly" @click="go('识别')">导入文字</button></h1>
-        <input type="search" placeholder="搜索名称、账号、银行或手机号" v-model="query" />
-        <div v-if="!query">
-          <div class="strip">
-            <button v-for="s in ['收藏', '归档', '回收站']" @click="list(undefined, s)">{{ s }}</button>
-          </div>
-          <div class="grid">
-            <button class="tile" v-for="(name, k) in labels" @click="list(k)">
-              <b
-                ><svg width="22" height="22" viewBox="0 0 1024 1024" aria-hidden="true">
-                  <path :d="icons[k]" fill="currentColor" /></svg></b
-              >{{ name }}<small>{{ count(k) }}</small>
+        <div class="search">
+          <VaultIcon name="find" /><input
+            type="search"
+            placeholder="搜索名称、账号、银行或手机号"
+            v-model="query"
+          />
+        </div>
+        <template v-if="!query">
+          <div class="shortcuts">
+            <button v-for="s in ['收藏', '归档', '回收站']" :key="s" @click="list(undefined, s)">
+              <VaultIcon :name="s" />{{ s }}
             </button>
           </div>
-        </div>
+          <h2>
+            资料分类<small>共 {{ tiles.length }} 类</small>
+          </h2>
+          <div class="grid">
+            <button class="tile" v-for="k in tiles" :key="k" @click="list(k)">
+              <VaultIcon :name="k" /><span
+                >{{ labels[k] }}<small>{{ count(k) }} {{ units[k] || '条' }}</small></span
+              >
+            </button>
+          </div>
+        </template>
       </section>
       <section v-if="page === '列表'">
         <button @click="go()">‹ 资料库</button>
@@ -897,10 +969,8 @@ onMounted(() => {
           </div>
         </details>
         <select v-if="kind === 'account' || kind === 'card'" v-model="sub" aria-label="使用方式或状态">
-          <option value="">不限状态和渠道</option>
-          <option
-            v-for="s in ['APP', '网站', '正常', '待验证', '受限', '冻结', '封禁', '暂停', '注销', '已过期']"
-          >
+          <option value="">{{ kind === 'card' ? '不限状态' : '不限状态和渠道' }}</option>
+          <option v-for="s in filterOptions(kind)" :key="s">
             {{ s }}
           </option>
         </select>
@@ -913,23 +983,52 @@ onMounted(() => {
         <p v-if="!rows.length">暂无匹配资料</p>
       </section>
       <section v-if="page === '识别' && !readOnly">
-        <h1>导入文字<button @click="go()">完成</button></h1>
-        <template v-if="!candidates.length">
-          <p>
-            粘贴笔记或选择文本文件。多条资料用空行或单独一行 --- 分开。仅在本机识别，退出后清空未保存的内容。
-          </p>
-          <label
-            >选择文件 · TXT、MD、CSV、TSV、DOCX 正文、HTML 图文<input
+        <template v-if="!candidates.length && sourceStep === 'choose'">
+          <div class="greeting"><strong>选个来源，我帮你整理！</strong><Mascot pose="jump" /></div>
+          <h2>从哪里新增？</h2>
+          <div class="sources">
+            <button @click="chooseNotes">
+              <VaultIcon name="note" /><span>本机笔记分享<small>打开笔记，分享为文本给安心匣</small></span
+              ><VaultIcon name="arr" />
+            </button>
+            <button :disabled="busy" @click="filePicker?.click()">
+              <VaultIcon name="file" /><span>选择本地文件<small>支持 TXT、HTML、DOCX 等</small></span
+              ><VaultIcon name="arr" />
+            </button>
+            <input
+              hidden
+              ref="filePicker"
               type="file"
               accept=".txt,.md,.csv,.tsv,.docx,.html,.htm"
               @change="run(() => importText($event))"
-          /></label>
+            />
+            <button @click="sourceStep = 'text'">
+              <VaultIcon name="paste" /><span>粘贴多行文字<small>从短信、邮件或备忘录中复制</small></span
+              ><VaultIcon name="arr" />
+            </button>
+          </div>
+          <p class="privacy"><VaultIcon name="lock" />仅在本机识别，确认后才会保存</p>
+        </template>
+        <div v-else-if="sourceStep === 'notes'" class="panel">
+          <h2>本机笔记分享</h2>
+          <p>
+            在笔记或备忘录中打开一条笔记，选择「分享」或「发送」，按文本分享给「安心匣」。返回后解锁即可核对。
+          </p>
+          <button v-if="bridge?.openLocalNotes" class="primary" @click="chooseNotes">选择笔记应用</button>
+          <p>
+            找不到应用时，可自行打开笔记分享或复制文字。要保留图片，请导出含内嵌图片的 HTML
+            文件，在上一步选择本地文件。
+          </p>
+          <button @click="sourceStep = 'text'">粘贴多行文字</button>
+        </div>
+        <template v-else-if="!candidates.length">
+          <p>多条资料用空行或单独一行 --- 分开。仅在本机识别，退出后清空未保存的内容。</p>
           <label
             >笔记或多行文字<textarea
               rows="7"
               v-model="inputText"
               :maxlength="maxText"
-              placeholder="平台：Gmail&#10;账号：demo@example.com&#10;密码：示例密码"
+              placeholder="平台：邮箱&#10;账号：demo@example.com&#10;密码：示例密码"
               autocomplete="off"
               autocapitalize="off"
               :spellcheck="false"
@@ -946,21 +1045,39 @@ onMounted(() => {
           </button>
         </template>
         <template v-else>
-          <p>
-            共 {{ candidates.length }} 条，已保存
-            {{ candidates.filter((c) => c.saved).length }} 条。确认后才会新增，不覆盖已有资料。
-          </p>
-          <div class="panel" v-for="(c, i) in candidates" :key="i">
-            <strong>{{ i + 1 }} · {{ c.title }}</strong>
-            <p v-if="c.saved" class="notice">已保存到{{ labels[c.kind] }}</p>
-            <template v-else>
-              <select v-model="c.kind" aria-label="调整分类">
+          <div class="progress">
+            <strong>已保存 {{ savedCount }} / {{ candidates.length }} 条</strong><small>仅显示摘要</small>
+          </div>
+          <progress :max="candidates.length" :value="savedCount" />
+          <div class="review">
+            <Mascot pose="check" /><strong>{{
+              savedCount === candidates.length ? '全部保存好了！' : '识别好了！请逐条核对后再保存。'
+            }}</strong>
+          </div>
+          <div
+            class="panel candidate"
+            :class="{ active: !c.skipped && !c.saved }"
+            v-for="(c, i) in candidates"
+            :key="i"
+          >
+            <div class="row">
+              <VaultIcon :name="c.kind" /><strong>{{ i + 1 }} · {{ labels[c.kind] }}</strong
+              ><small>{{ c.saved ? '已保存' : c.skipped ? '已跳过' : c.summary }}</small>
+            </div>
+            <template v-if="!c.saved">
+              <select v-if="!c.skipped" v-model="c.kind" @change="reviseKind(i)" aria-label="调整分类">
                 <option v-for="(name, k) in labels" :value="k">{{ name }}</option>
               </select>
-              <button @click="checkCandidate(i)">核对字段</button>
+              <div class="row">
+                <button v-if="!c.skipped" class="primary" @click="checkCandidate(i)">核对字段</button>
+                <button @click="c.skipped = !c.skipped">{{ c.skipped ? '恢复核对' : '跳过' }}</button>
+              </div>
             </template>
           </div>
-          <button v-if="!candidates.some((c) => c.saved)" @click="candidates = []">修改原文</button>
+          <button v-if="!savedCount" @click="returnToSource">修改原文</button>
+          <button v-else class="primary" @click="go()">
+            {{ savedCount === candidates.length ? '完成' : '结束并放弃未保存的内容' }}
+          </button>
         </template>
       </section>
       <section v-if="page === '编辑' && draft">
@@ -1080,7 +1197,8 @@ onMounted(() => {
           <div v-for="(f, i) in draft.files" class="row">
             {{ f.file_name }}<button type="button" @click="draft.files.splice(i, 1)">移除</button>
           </div>
-          <button class="primary" :disabled="busy">
+          <button class="primary confirm" :disabled="busy">
+            <VaultIcon name="yes" />
             {{ reviewing !== undefined ? '确认并加密保存' : '加密保存' }}
           </button>
         </form>
@@ -1174,7 +1292,8 @@ onMounted(() => {
         <div class="panel" v-for="r in schedule" :key="r.key">
           <strong>{{ r.title }}</strong>
           <p :class="{ warn: plus(r.event_date, -r.advance_days) <= today() }">
-            截止 {{ r.event_date }} · 提前 {{ r.advance_days }} 天
+            截止 {{ r.event_date }} · {{ r.advance_days ? '提前 ' + r.advance_days + ' 天' : '当天' }}
+            {{ r.time || '09:00' }} 提醒
           </p>
           <p v-if="r.item">{{ db.items.find((x) => x.key === r.item)?.data.steps }}</p>
           <button @click="calendar(r)">脱敏日历</button>
@@ -1277,19 +1396,24 @@ onMounted(() => {
         <label>再次输入<input type="password" autocomplete="new-password" v-model="check" /></label>
         <button class="primary" :disabled="busy" @click="exportFile(selection)">生成并校验加密包</button>
       </section>
-      <nav v-if="page !== '编辑'">
-        <button
-          v-for="p in readOnly
-            ? ['资料', '提醒']
-            : pluginReady
-              ? ['资料', '提醒', '助手', '我的']
-              : ['资料', '提醒', '我的']"
-          @click="navigate(p)"
-          :class="{ sel: page === p }"
-        >
-          {{ p }}
+      <footer v-if="page !== '编辑' && page !== '识别'">
+        <button v-if="page === '资料' && !readOnly && !query" class="primary quick" @click="go('识别')">
+          <VaultIcon name="plus" />一键信息新增
         </button>
-      </nav>
+        <nav>
+          <button
+            v-for="p in readOnly
+              ? ['资料', '提醒']
+              : pluginReady
+                ? ['资料', '提醒', '助手', '我的']
+                : ['资料', '提醒', '我的']"
+            @click="navigate(p)"
+            :class="{ sel: page === p || (p === '资料' && ['列表', '详情'].includes(page)) }"
+          >
+            <VaultIcon :name="p" />{{ p }}
+          </button>
+        </nav>
+      </footer>
       <div v-if="auth" class="mask">
         <form class="panel" @submit.prevent="run(verify)">
           <strong>{{ auth }}</strong
