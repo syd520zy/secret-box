@@ -20,6 +20,11 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 
+if __package__:
+    from .recovery import install_recovery, rotate_codes
+else:
+    from recovery import install_recovery, rotate_codes
+
 DAY = 86400
 MAX = 64 * 1024 * 1024
 MAGIC = b"ANX-LOCAL-1\n"
@@ -61,6 +66,8 @@ class Relay:
         with self.transaction() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS device(id INTEGER PRIMARY KEY,synced REAL);
+                CREATE TABLE IF NOT EXISTS recovery_codes(digest TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS recovery_sessions(digest TEXT PRIMARY KEY,expires REAL,versions TEXT);
                 CREATE TABLE IF NOT EXISTS family(target TEXT PRIMARY KEY,name TEXT NOT NULL,address TEXT);
                 CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,days INTEGER,grace INTEGER);
                 CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,last REAL,warned REAL);
@@ -405,6 +412,9 @@ class Relay:
                 )
                 db.execute("INSERT INTO sent VALUES(?)", (target,))
 
+    def rotate_recovery(self, path):
+        rotate_codes(self, path)
+
     def download(self, token):
         with self.transaction() as db:
             row = db.execute(
@@ -427,6 +437,7 @@ class Relay:
 
 def application(relay, send=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    install_recovery(app, relay)
 
     @app.get("/family")
     def family(request: Request):
@@ -508,7 +519,16 @@ if __name__ == "__main__":
     parser.add_argument("config", type=Path)
     parser.add_argument(
         "action",
-        choices=["serve", "tick", "challenge", "verify", "revoke", "export", "checkin"],
+        choices=[
+            "serve",
+            "tick",
+            "challenge",
+            "verify",
+            "revoke",
+            "export",
+            "checkin",
+            "rotate-recovery",
+        ],
     )
     parser.add_argument("target", nargs="?")
     args = parser.parse_args()
@@ -522,6 +542,10 @@ if __name__ == "__main__":
         uvicorn.run(
             application(service), host="127.0.0.1", port=18941, access_log=False
         )
+    elif args.action == "rotate-recovery":
+        if not args.target:
+            parser.error("Specify a new private output file for the recovery codes")
+        service.rotate_recovery(Path(args.target))
     elif args.action == "export":
         with service.transaction() as db:
             for i, body, h in db.execute(

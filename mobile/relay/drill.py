@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -60,6 +61,19 @@ def drill():
                     content=body,
                 )
                 assert response.status_code == 200 and response.text == sha(body)
+            codes = Path(root) / "trial-codes"
+            relay.rotate_recovery(codes)
+            code = codes.read_text().splitlines()[0]
+            page = app.post("/restore", data={"code": code})
+            assert page.status_code == 200
+            assert app.post("/restore", data={"code": code}).status_code == 403
+            ticket = re.search(r'name="ticket" value="([^"]+)"', page.text)[1]
+            selection = {"ticket": ticket, "version": 1}
+            package = app.post("/restore/file", data=selection)
+            assert package.content == base64.b64decode(packs[0])
+            assert client("new-phone", package.content) == b"reopened"
+            assert app.post("/restore/file", data=selection).status_code == 403
+            print("PASS: one-time recovery and new offline vault unlock")
             now[0] += 30 * DAY
             relay.tick(mail)
             assert len(outbox) == 1 and outbox[0][0] == cfg["owner"]

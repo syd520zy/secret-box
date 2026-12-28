@@ -43,6 +43,17 @@ async function drill() {
     process.stdout.write(
       JSON.stringify([full, transfer].map((bytes) => Buffer.from(bytes).toString('base64'))),
     )
+  } else if (process.argv[2] === 'new-phone') {
+    const { scope, db } = await s.restore(input, 'different-private-fixture')
+    assert.equal(scope, 'personal')
+    const password = 'new-phone-test-fixture'
+    const snap = await s.seal(await s.create(password), db)
+    const reopened = await s.unlock(snap, await s.authenticate(snap, password))
+    const [card, wallet] = reopened.db.items
+    assert.equal(card.data.cvv, 'private')
+    assert.equal(wallet.data.seed, 'synthetic marker')
+    assert.deepEqual(card.links, [wallet.key])
+    process.stdout.write('reopened')
   } else {
     const { scope, db } = await s.restore(input, pass)
     assert.equal(scope, 'selection')
