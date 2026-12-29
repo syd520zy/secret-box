@@ -203,10 +203,6 @@ function toggleBio() {
 }
 const pluginReady = ref(Boolean(bridge?.hasHelper?.()))
 const helperUpdate = ref(Boolean(bridge?.helperUpdateAvailable?.()))
-function navigate(p: string) {
-  if (p === '助手') bridge?.plugin('backup')
-  else go(p)
-}
 const db = shallowRef<Store>(),
   snap = shallowRef<Snapshot>(),
   page = ref('资料'),
@@ -1124,9 +1120,11 @@ function updateNotifications() {
   notifyOn.value = notificationsAllowed.value && bridge.notificationsEnabled()
 }
 function receiveCloud() {
-  if (!ready.value || busy.value || db.value || !pluginReady.value) return
+  if (!ready.value || busy.value || !pluginReady.value) return
   const size = bridge?.recoverySize?.()
   if (!size) return
+  // Only a completed recovery needs to switch out of the current vault.
+  if (db.value) lock()
   run(async () => {
     const id = epoch
     try {
@@ -1200,7 +1198,7 @@ function weekly(enable: boolean) {
       snap.value = next
       ensure(id)
       reset()
-      notice.value = enable ? '已生成快照，请到助手设置定时同步' : '已关闭，远端副本不受影响'
+      notice.value = enable ? '已生成快照，请到「我的 → 同步与备份」确认计划' : '已关闭，远端副本不受影响'
     },
     true,
   )
@@ -2610,7 +2608,7 @@ onMounted(() => {
                 <VaultIcon name="arr" />
               </button>
               <button @click="bridge.plugin('backup')">
-                <VaultIcon name="助手" /><span>同步与备份<small>打开助手后会锁定资料库</small></span
+                <VaultIcon name="助手" /><span>同步与备份<small>定时同步、本人签到与云端恢复</small></span
                 ><VaultIcon name="arr" />
               </button>
               <button @click="bridge.plugin('family')">
@@ -2676,12 +2674,8 @@ onMounted(() => {
         </button>
         <nav>
           <button
-            v-for="p in readOnly
-              ? ['资料', '提醒']
-              : pluginReady
-                ? ['资料', '提醒', '助手', '我的']
-                : ['资料', '提醒', '我的']"
-            @click="navigate(p)"
+            v-for="p in readOnly ? ['资料', '提醒'] : ['资料', '提醒', '我的']"
+            @click="go(p)"
             :class="{ sel: page === p || (p === '资料' && ['列表', '详情'].includes(page)) }"
           >
             <VaultIcon :name="p" />{{ p

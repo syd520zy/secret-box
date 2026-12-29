@@ -31,11 +31,16 @@ $manifest=& "$Tools/aapt.exe" dump permissions $vault
 if ($LASTEXITCODE -or ($manifest -match 'INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL_PACKAGES|MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE') -or !($manifest -match 'REQUEST_INSTALL_PACKAGES')) {throw "Incorrect vault permissions"}
 $other=& "$Tools/aapt.exe" dump permissions $helper
 if ($LASTEXITCODE -or !($other -match 'INTERNET') -or !($other -match 'READ_SNAPSHOT')) {throw "Incorrect helper permissions"}
+if (!($other -match 'android\.permission\.POST_NOTIFICATIONS') -or !($other -match 'android\.permission\.RECEIVE_BOOT_COMPLETED')) {throw "Missing check-in reminder permissions"}
 if (!($other -match 'android\.permission\.USE_BIOMETRIC')) {throw "Missing helper check-in permission"}
 $permission=[regex]::Escape($identity.Vault + ".READ_SNAPSHOT")
 if (!($manifest -match $permission) -or !($other -match $permission)) {throw "Incorrect snapshot permission"}
 $tree=& "$Tools/aapt.exe" dump xmltree $helper AndroidManifest.xml
 if ($LASTEXITCODE -or !($tree -match 'courier.*\.recovered') -or !($tree -match '\.Recovery"')) {throw "Missing native restore entry points"}
+if (!($tree -match '\.CheckinReminder"') -or !($tree -match 'android.intent.action.TIMEZONE_CHANGED')) {throw "Missing check-in reminder receiver"}
+$vaultSource=[IO.File]::ReadAllText("$PSScriptRoot/vault/Vault.java")
+$launch=[regex]::Match($vaultSource,'(?s)void plugin\(String section\).*?@JavascriptInterface')
+if(!$launch.Success -or $launch.Value -match 'lockVault|\block\('){throw "Opening the helper must use the normal background lock"}
 $archive=[IO.Compression.ZipFile]::OpenRead($vault)
 try {
  foreach($asset in @("ocr.js","chi_sim.gz","eng.gz")){if($archive.GetEntry("assets/$asset").Length -lt 1000000){throw "Missing OCR asset $asset"}}
@@ -50,7 +55,12 @@ try {
    if(!$page.Contains($caption)){throw "Missing preference entry $codes"}
  }
  if(!$page.Contains('resumeVault') -or !$page.Contains('elapsedTime')){throw "Missing foreground lock refresh"}
- Write-Output "PASS: offline preferences and independent lock refresh"
+ $tab=-join ([char[]]@(0x52a9,0x624b))
+ $profile=-join ([char[]]@(0x6211,0x7684))
+ if($page.Contains(('"' + $tab + '","' + $profile + '"')) -or !$page.Contains('plugin("backup")') -or !$page.Contains('plugin("family")')){
+   throw "Expected backup and family under profile without a duplicate helper tab"
+ }
+ Write-Output "PASS: helper navigation, reminder receiver and independent lock refresh"
  $modules=[regex]::Matches($page,'(?s)<script type="module">(.+?)</script>')
  if($modules.Count -ne 1 -or $page -match '<script[^>]*\bsrc\s*=|<link[^>]*\bhref\s*=' -or
     !$page.Contains("connect-src 'none'") -or !$page.Contains('<style>') -or !$page.Contains('pageReady')){

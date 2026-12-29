@@ -120,6 +120,49 @@ class TestRelay(unittest.TestCase):
         self.r.checkin()
         self.assertEqual(self.put(self.body).status_code, 403)
 
+    def test_weekly_missed_checkin_mail_and_cancel(self):
+        from unittest.mock import patch
+        from service import mail
+
+        self.cfg["remind_days"] = [7, 14, 21]
+        self.assertEqual(self.put(self.body).status_code, 200)
+        settings = dict(AX_SMTP="mail.invalid", AX_FROM="no-reply@example.invalid",
+                        AX_USER="test", AX_PASSWORD="mock")
+        with patch.dict("os.environ", settings), patch("service.smtplib.SMTP_SSL") as smtp:
+            send = smtp.return_value.__enter__.return_value.send_message
+            def tick(days):
+                self.clock += days * DAY
+                self.r.tick(mail)
+                self.r.tick(mail)
+
+            def checkin():
+                response = self.client.post("/checkin", headers={
+                    "Authorization": "Bearer " + self.cfg["checkin"]})
+                self.assertEqual((response.status_code, response.text), (200, "confirmed"))
+
+            for day in (7, 14, 21):
+                tick(7)
+                self.assertEqual(send.call_count, day // 7)
+                msg = send.call_args.args[0]
+                self.assertEqual((msg["To"], msg["Subject"]), (self.cfg["owner"], "安心匣签到提醒"))
+                self.assertNotIn("/download/", msg.get_content())
+            tick(9)
+            self.assertEqual(send.call_args.args[0]["Subject"], "安心匣待本人确认")
+            tick(13)
+            checkin()
+            tick(1)
+            self.assertEqual(send.call_count, 4)
+            tick(29)
+            tick(14)
+            self.assertEqual(send.call_count, 6)
+            msg = send.call_args.args[0]
+            self.assertEqual((msg["To"], msg["Subject"]),
+                             (self.cfg["contacts"][self.key], "安心匣资料领取"))
+            url = msg.get_content().splitlines()[1]
+            self.assertEqual(self.client.get(url).content, self.body)
+            checkin()
+            self.assertEqual(self.client.get(url).status_code, 404)
+
     def test_owner_stops_during_grace(self):
         self.put(self.body)
         self.advance(30)

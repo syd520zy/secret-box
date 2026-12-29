@@ -17,7 +17,19 @@ import javax.net.ssl.HttpsURLConnection;
 public final class Upload extends JobService {
     static final int LIMIT=64*1024*1024;
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("settings",MODE_PRIVATE);}
-    static String base(Context c){return prefs(c).getString("base","");}
+    static String base(Context c){
+        String saved=prefs(c).getString("base","");
+        return pinned()&&!saved.equals(RecoveryClient.DEFAULT_BASE)?"":saved;
+    }
+    static boolean pinned(){return !RecoveryClient.DEFAULT_BASE.isEmpty();}
+    static String destination(Context c){return pinned()?RecoveryClient.DEFAULT_BASE:base(c);}
+    static android.widget.EditText serverField(PluginScreen page,String url){
+        if(pinned()){page.label(url);return null;}
+        android.widget.EditText input=page.field("HTTPS 备份服务地址",false);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        input.setText(url);input.setHint("https://example.com");
+        return input;
+    }
     private static final String ALIAS="upload";
     private static SecretKey key(boolean create)throws Exception {
         KeyStore store=KeyStore.getInstance("AndroidKeyStore");
@@ -30,17 +42,26 @@ public final class Upload extends JobService {
         }
         return (SecretKey)store.getKey(ALIAS,null);
     }
-    static void configure(Context c,String dest,String token)throws Exception{
+    static void configure(Context c,String dest,String token,String checkin,String manage)throws Exception{
+        if(pinned()&&!dest.equals(destination(c)))throw new IOException();
+        String previous=prefs(c).getString("base","");
+        new RecoveryClient(dest);
         URL url=new URL(dest);
         if(!"https".equals(url.getProtocol())||url.getHost().isEmpty()||url.getUserInfo()!=null||
             url.getQuery()!=null||url.getRef()!=null||token.length()<32)throw new IOException();
-        if(!base(c).isEmpty()&&!dest.equals(base(c))&&(queue(c).length>0||prefs(c).getBoolean("weekly",false)))throw new IOException();
+        if(!previous.isEmpty()&&!dest.equals(previous)&&(queue(c).length>0||prefs(c).getBoolean("weekly",false)))throw new IOException();
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key(true));
         cipher.updateAAD(dest.getBytes(StandardCharsets.UTF_8));
         byte[] enc=cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
-        prefs(c).edit().putString("base",dest).putString("token",Base64.encodeToString(enc,Base64.NO_WRAP))
-            .putString("iv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)).commit();
+        SharedPreferences.Editor edit=prefs(c).edit();
+        if(!dest.equals(previous))edit.remove("confirmed").remove("uploaded").remove("owner.checkin").remove("owner.manage");
+        if(!checkin.isEmpty()||!manage.isEmpty()){
+            if(token.equals(checkin)||token.equals(manage))throw new IOException();
+            OwnerAccess.pair(edit,dest,checkin,manage);
+        }
+        if(!edit.putString("base",dest).putString("token",Base64.encodeToString(enc,Base64.NO_WRAP))
+            .putString("iv",Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP)).commit())throw new IOException();
     }
     private static String credential(Context c,String dest)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
@@ -73,19 +94,64 @@ public final class Upload extends JobService {
         AtomicFile target=new AtomicFile(new File(c.getFilesDir(),hash(bytes)+".axb"));
         FileOutputStream out=target.startWrite();
         try{out.write(bytes);target.finishWrite(out);}catch(Exception e){target.failWrite(out);throw e;}
-        JobScheduler scheduler=c.getSystemService(JobScheduler.class);
-        JobInfo job=new JobInfo.Builder(11,new ComponentName(c,Upload.class))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-            .setPersisted(true).setBackoffCriteria(60000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build();
-        if(scheduler.schedule(job)!=JobScheduler.RESULT_SUCCESS)throw new IOException();
+        scheduleManual(c);
+    }
+    static boolean allowMobile(Context c){return prefs(c).getBoolean("allowMobile",true);}
+    private static JobInfo.Builder uploadJob(Context c,int id){
+        int network=allowMobile(c)?JobInfo.NETWORK_TYPE_ANY:JobInfo.NETWORK_TYPE_UNMETERED;
+        return new JobInfo.Builder(id,new ComponentName(c,Upload.class))
+            .setRequiredNetworkType(network).setPersisted(true)
+            .setBackoffCriteria(120_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+    }
+    static synchronized void scheduleManual(Context c){
+        if(queue(c).length==0)return;
+        JobInfo job=uploadJob(c,11).build();
+        if(c.getSystemService(JobScheduler.class).schedule(job)!=JobScheduler.RESULT_SUCCESS)
+            throw new IllegalStateException();
+        prefs(c).edit().remove("manualRetries").remove("manualError").apply();
+    }
+    private static void refreshJobs(Context c){
+        SharedPreferences cfg=prefs(c);
+        if(cfg.getBoolean("weekly",false)){
+            int id=cfg.getInt("scheduledJob",12);
+            scheduleAt(c,id,cfg.getLong("nextAttempt",cfg.getLong("due",0)));
+        }
+        scheduleManual(c);
+    }
+    static synchronized void changeNetwork(Context c,boolean allow){
+        boolean previous=allowMobile(c);
+        if(allow==previous)return;
+        prefs(c).edit().putBoolean("allowMobile",allow).apply();
+        try{refreshJobs(c);}
+        catch(RuntimeException e){
+            prefs(c).edit().putBoolean("allowMobile",previous).apply();
+            refreshJobs(c);
+            throw e;
+        }
+    }
+    private static final class TransferFailure extends IOException {
+        final boolean retry;
+        TransferFailure(String message,boolean retry){super(message);this.retry=retry;}
     }
     static void send(Context c,File file,String checkin)throws Exception{
         boolean personal=file==null;
+        try{transfer(c,file,checkin);}
+        catch(TransferFailure failure){throw failure;}
+        catch(javax.net.ssl.SSLHandshakeException|javax.net.ssl.SSLPeerUnverifiedException e){
+            throw new TransferFailure("服务证书验证失败，请核对地址",false);
+        }catch(IOException e){
+            throw new TransferFailure(e instanceof SocketTimeoutException?"等待服务器超时":"网络连接中断",true);
+        }
+        prefs(c).edit().putLong(personal?"confirmed":"uploaded",System.currentTimeMillis()).apply();
+    }
+    private static void transfer(Context c,File file,String checkin)throws Exception{
+        boolean personal=file==null;
         String dest=base(c);
+        if(dest.isEmpty())throw new TransferFailure("请核对服务地址并重新配对",false);
         String token=personal?checkin:credential(c,dest);
         HttpsURLConnection conn=(HttpsURLConnection)new URL(dest+(personal?"/checkin":"/package")).openConnection();
         conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(12000);conn.setReadTimeout(60000);
+        conn.setConnectTimeout(personal?12000:20000);conn.setReadTimeout(personal?60000:Timing.RESPONSE_TIMEOUT_MS);
         conn.setRequestMethod(personal?"POST":"PUT");
         conn.setRequestProperty("Authorization","Bearer "+token);
         conn.setRequestProperty("Connection","close");
@@ -104,25 +170,30 @@ public final class Upload extends JobService {
                     }
                 }
             }
-            if(conn.getResponseCode()!=200)throw new IOException();
+            int status=conn.getResponseCode();
+            if(status!=200){
+                String message=status==401||status==403?"上传令牌无效，请更新连接设置":
+                    status==429?"服务器繁忙":status==413?"备份超过服务器大小限制":"服务器返回 "+status;
+                throw new TransferFailure(message,Timing.transientHttp(status));
+            }
             try(InputStream in=conn.getInputStream()){
-                for(byte b:expected.getBytes(StandardCharsets.US_ASCII))if(in.read()!=b)throw new IOException();
-                if(in.read()!=-1)throw new IOException();
+                for(byte b:expected.getBytes(StandardCharsets.US_ASCII))if(in.read()!=b)throw new TransferFailure("服务器回执与备份不匹配",false);
+                if(in.read()!=-1)throw new TransferFailure("服务器回执无效",false);
             }
         }finally{conn.disconnect();}
-        prefs(c).edit().putLong(personal?"confirmed":"uploaded",System.currentTimeMillis()).apply();
+    }
+    private static void scheduleAt(Context c,int jobId,long due){
+        JobInfo job=uploadJob(c,jobId).setMinimumLatency(Math.max(0,due-System.currentTimeMillis())).build();
+        if(c.getSystemService(JobScheduler.class).schedule(job)!=JobScheduler.RESULT_SUCCESS)
+            throw new IllegalStateException();
     }
     static void plan(Context c,int day,int hour,int minute){
-        long now=System.currentTimeMillis();
-        long due=Timing.next(now,java.time.ZoneId.systemDefault(),day,hour,minute);
+        long due=Timing.next(System.currentTimeMillis(),java.time.ZoneId.systemDefault(),day,hour,minute);
         int jobId=prefs(c).getInt("scheduledJob",13)==12?13:12;
-        JobScheduler manager=c.getSystemService(JobScheduler.class);
-        JobInfo job=new JobInfo.Builder(jobId,new ComponentName(c,Upload.class))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPersisted(true)
-            .setMinimumLatency(due-now).build();
-        if(manager.schedule(job)!=JobScheduler.RESULT_SUCCESS)throw new IllegalStateException();
+        scheduleAt(c,jobId,due);
         prefs(c).edit().putBoolean("weekly",true).putLong("due",due).putInt("day",day)
-            .putInt("hour",hour).putInt("minute",minute).putInt("scheduledJob",jobId).apply();
+            .putInt("hour",hour).putInt("minute",minute).putInt("scheduledJob",jobId)
+            .remove("nextAttempt").remove("retries").apply();
     }
     static void configurePlan(Context c,int day,int hour,int minute){
         int previous=prefs(c).getInt("scheduledJob",0);
@@ -131,7 +202,7 @@ public final class Upload extends JobService {
     }
     static void stopPlan(Context c){
         JobScheduler manager=c.getSystemService(JobScheduler.class);
-        prefs(c).edit().putBoolean("weekly",false).remove("due").apply();
+        prefs(c).edit().putBoolean("weekly",false).remove("due").remove("nextAttempt").remove("retries").remove("failed").remove("failureReason").apply();
         manager.cancel(12);manager.cancel(13);
     }
     private void weekly()throws Exception{
@@ -159,37 +230,71 @@ public final class Upload extends JobService {
         }finally{if(staged!=null)staged.delete();}
     }
     private final java.util.concurrent.ConcurrentMap<Integer,Thread> jobs=new java.util.concurrent.ConcurrentHashMap<>();
-    @Override public boolean onStartJob(JobParameters p){
-        Thread running=new Thread(()->{
-            boolean retry=false;
-            if(p.getJobId()!=11){
-                SharedPreferences config=prefs(this);
-                int job=p.getJobId();
-                if(config.getBoolean("weekly",false)&&config.getInt("scheduledJob",0)==job){
-                    boolean ok=false;
-                    if(Timing.within(config.getLong("due",0),System.currentTimeMillis())){
-                        try{weekly();ok=true;}catch(Exception ignored){}
-                    }
-                    config.edit().putBoolean("failed",!ok).apply();
-                    Thread worker=Thread.currentThread();
-                    new android.os.Handler(getMainLooper()).post(()->{
-                        if(!jobs.remove(job,worker))return;
-                        if(config.getBoolean("weekly",false)&&config.getInt("scheduledJob",0)==job){
-                            try{plan(this,config.getInt("day",0),config.getInt("hour",9),config.getInt("minute",0));}
-                            catch(Exception e){stopPlan(this);config.edit().putBoolean("failed",true).apply();}
-                        }
-                        jobFinished(p,false);
-                    });
-                    return;
-                }
-            }else for(File f:queue(this)){
-                if(Thread.currentThread()!=jobs.get(p.getJobId()))return;
-                try{send(this,f,null);if(!f.delete())retry=true;}
-                catch(Exception e){retry=true;}
+    private void finishScheduled(int job,TransferFailure error){
+        SharedPreferences config=prefs(this);
+        if(!config.getBoolean("weekly",false)||config.getInt("scheduledJob",0)!=job)return;
+        int retries=config.getInt("retries",0);
+        long retry=error!=null&&error.retry?Timing.retryAt(config.getLong("due",0),System.currentTimeMillis(),retries):0;
+        config.edit().putBoolean("failed",error!=null)
+            .putString("failureReason",error==null?null:error.getMessage()).apply();
+        try{
+            if(retry!=0){
+                int next=job==12?13:12;
+                scheduleAt(this,next,retry);
+                config.edit().putInt("scheduledJob",next).putLong("nextAttempt",retry).putInt("retries",retries+1).apply();
+            }else{
+                plan(this,config.getInt("day",Timing.DAY),config.getInt("hour",Timing.HOUR),config.getInt("minute",Timing.MINUTE));
             }
-            if(jobs.remove(p.getJobId(),Thread.currentThread()))jobFinished(p,retry);
-        });
-        jobs.put(p.getJobId(),running);running.start();return true;
+        }catch(RuntimeException e){
+            stopPlan(this);
+            config.edit().putBoolean("failed",true).putString("failureReason","请重新保存同步计划").apply();
+        }
     }
-    @Override public boolean onStopJob(JobParameters p){Thread t=jobs.remove(p.getJobId());if(t!=null)t.interrupt();return true;}
+    private TransferFailure runScheduled(){
+        if(!Timing.within(prefs(this).getLong("due",0),System.currentTimeMillis()))
+            return new TransferFailure("已错过本次 30 分钟上传时段",false);
+        try{weekly();return null;}
+        catch(TransferFailure e){return e;}
+        catch(FileNotFoundException|SecurityException e){return new TransferFailure("请在安心匣授权读取加密快照",false);}
+        catch(Exception e){return new TransferFailure("请检查快照和连接设置",false);}
+    }
+    private TransferFailure runManual(){
+        for(File file:queue(this)){
+            if(Thread.currentThread().isInterrupted())break;
+            try{
+                send(this,file,null);
+                if(!file.delete())return new TransferFailure("清理上传队列失败",false);
+            }catch(TransferFailure e){return e;}
+            catch(Exception e){return new TransferFailure("请检查备份文件和连接设置",false);}
+        }
+        return null;
+    }
+    @Override public boolean onStartJob(JobParameters p){
+        int job=p.getJobId();
+        SharedPreferences cfg=prefs(this);
+        if(job!=11&&(!cfg.getBoolean("weekly",false)||cfg.getInt("scheduledJob",0)!=job))return false;
+        Thread running=new Thread(()->{
+            TransferFailure error=job==11?runManual():runScheduled();
+            Thread worker=Thread.currentThread();
+            getMainExecutor().execute(()->{
+                if(!jobs.remove(job,worker))return;
+                if(job==11){
+                    int count=cfg.getInt("manualRetries",0);
+                    boolean again=error!=null&&error.retry&&count<Timing.MAX_RETRIES;
+                    cfg.edit().putInt("manualRetries",again?count+1:0)
+                        .putString("manualError",error==null?null:error.getMessage()).apply();
+                    jobFinished(p,again);
+                }else{
+                    finishScheduled(job,error);
+                    jobFinished(p,false);
+                }
+            });
+        });
+        jobs.put(job,running);running.start();return true;
+    }
+    @Override public boolean onStopJob(JobParameters p){
+        Thread t=jobs.remove(p.getJobId());
+        if(t!=null)t.interrupt();
+        return true;
+    }
 }

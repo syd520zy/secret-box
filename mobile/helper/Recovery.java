@@ -19,8 +19,7 @@ public final class Recovery extends PluginScreen {
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        server=Upload.base(this);
-        if(server.isEmpty())server=RecoveryClient.DEFAULT_BASE;
+        server=Upload.destination(this);
         form("");
     }
     private void form(String message){
@@ -30,12 +29,9 @@ public final class Recovery extends PluginScreen {
         heading("从云端恢复");
         banner("download","取回加密备份","下载后自动返回安心匣，备份口令只在本机输入。");
         section("恢复验证");
-        EditText address=field("HTTPS 备份服务地址",false);
-        address.setText(server);
-        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        address.setHint("https://example.com");
+        EditText address=Upload.serverField(this,server);
         EditText code=field("一次性恢复码（8 组字符）",true);
-        label("列出备份后，恢复码立即失效。请在 5 分钟内下载一个版本。没有备份时不会消耗恢复码。");
+        label("请使用部署时另存的个人恢复码，传承邮件不含此码。列出备份后，恢复码立即失效。请在 5 分钟内下载一个版本。没有备份时不会消耗恢复码。");
         status=label(message);
         if(message.isEmpty())status.setVisibility(android.view.View.GONE);
         else status.setTextColor(RED);
@@ -44,13 +40,14 @@ public final class Recovery extends PluginScreen {
             String raw;
             try{raw=RecoveryClient.normalize(code.getText().toString());}
             catch(Exception e){feedback("请填写完整的 8 组恢复码");return;}
-            try{client=new RecoveryClient(address.getText().toString());}
+            try{client=new RecoveryClient(address==null?server:address.getText().toString());}
             catch(Exception e){feedback("请检查 HTTPS 备份服务地址");return;}
             server=client.base;
             code.setText("");
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(),0);
             busy=true;
-            address.setEnabled(false);code.setEnabled(false);v.setEnabled(false);
+            if(address!=null)address.setEnabled(false);
+            code.setEnabled(false);v.setEnabled(false);
             status.setVisibility(android.view.View.VISIBLE);status.setTextColor(LINK);
             status.setText("正在查询备份…");
             RecoveryClient current=client;

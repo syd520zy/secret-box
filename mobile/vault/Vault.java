@@ -354,10 +354,9 @@ public final class Vault extends Activity {
                 if(!hasHelper()){toast("请安装同签名备份助手");return;}
                 String screen=restore?"Recovery":"family".equals(section)?"Family":"Courier";
                 // Do not pass any record, key, URI or WebView state across the app boundary.
-                view.evaluateJavascript("window.lockVault?.()",ignored->{
-                    try{startActivityForResult(new Intent().setClassName(BundledPlugin.PACKAGE,BundledPlugin.PACKAGE+"."+screen),43);}
-                    catch(Exception e){toast("无法启动助手，请检查版本");}
-                });
+                // The same five-minute background policy applies while using the signed helper.
+                try{startActivityForResult(new Intent().setClassName(BundledPlugin.PACKAGE,BundledPlugin.PACKAGE+"."+screen),43);}
+                catch(Exception e){toast("无法启动助手，请检查版本");}
             });
         }
         @JavascriptInterface public boolean helperUpdateAvailable(){

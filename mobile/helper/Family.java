@@ -14,22 +14,33 @@ import org.json.*;
 
 public final class Family extends PluginScreen {
     private String token="",base="",pending;
+    private final OwnerAccess ownerAccess=new OwnerAccess();
     private boolean busy;
     private int generation;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable timeout=()->lock();
     @Override public void onCreate(Bundle state){super.onCreate(state);lock();}
     @Override protected void onStop(){super.onStop();if(pending==null)lock();}
-    @Override protected void onDestroy(){handler.removeCallbacks(timeout);super.onDestroy();}
+    @Override protected void onDestroy(){ownerAccess.cancel();handler.removeCallbacks(timeout);super.onDestroy();}
     private void lock(){
-        generation++;busy=false;token="";pending=null;handler.removeCallbacks(timeout);
+        ownerAccess.cancel();generation++;busy=false;token="";pending=null;handler.removeCallbacks(timeout);
         heading("家庭传承");
         base=Upload.base(this);
         if(base.isEmpty()){
             banner("server","尚未配置服务","请返回备份助手，先完成连接设置。");
             action("返回备份助手",v->back());return;
         }
-        banner("family","管理家庭传承","管理令牌仅在本次操作期间有效。请勿填写资料库密码。");
+        if(OwnerAccess.saved(this,OwnerAccess.Role.MANAGE)){
+            banner("family","管理家庭传承","验证本人后查看联系人和触发规则，退出后需重新验证。");
+            submit("验证并进入",v->{
+                if(busy)return;
+                ownerAccess.verify(this,OwnerAccess.Role.MANAGE,"",credential->{
+                    token=credential;request(null,null,null);
+                });
+            });
+            return;
+        }
+        banner("family","管理家庭传承","可在连接设置一次配对。此处手填的管理令牌仅本次使用。");
         section("管理验证");
         label(base);
         EditText secret=field("家庭管理令牌",true);

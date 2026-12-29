@@ -9,6 +9,13 @@ param(
  [string]$KeyAlias = "anxin"
 )
 $ErrorActionPreference = "Stop"
+# Persist the public endpoint only for personal trial builds. Never read any credentials.
+$trialRelay = Join-Path $env:LOCALAPPDATA "AnxinVault/AndroidTrial/relay.txt"
+if(!$Keystore -and !$PSBoundParameters.ContainsKey("DefaultRelay") -and (Test-Path -LiteralPath $trialRelay)){
+ $DefaultRelay = [IO.File]::ReadAllText($trialRelay).Trim()
+ if(!$DefaultRelay){throw "Missing personal relay URL"}
+}
+$DefaultRelay = $DefaultRelay.TrimEnd('/')
 if($DefaultRelay -and $DefaultRelay -cnotmatch '\Ahttps://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9_-]+)*/?\z'){
  throw "DefaultRelay must be an HTTPS base URL without credentials or query"
 }
