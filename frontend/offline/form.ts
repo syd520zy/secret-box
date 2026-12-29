@@ -26,6 +26,7 @@ export function primaryFields(r: RecordItem) {
   const d = r.data
   let keys = essential[r.category]
   if (r.category === 'account') {
+    if (d.usage === '银行支付密码') keys = 'usage platform password'
     if (d.usage === '证券') keys += ' securityId fundId marketId'
     if (d.usage === '设备 / 门锁') keys = 'usage device password adminCode'
   }

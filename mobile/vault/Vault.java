@@ -26,12 +26,20 @@ public final class Vault extends Activity {
     private final Runnable timeout=()->startupFailed("AX-START");
     private ValueCallback<Uri[]> selection;
     private byte[] output;
-    private boolean picking;
-    private boolean recoverAfterInstall;
+    private final ScanPages pages=new ScanPages();
     private final Incoming incoming=new Incoming();
     private final Local local=new Local();
     private long pickerDeadline;
-    private volatile long pickerLimitMs=300000L;
+    private final BackgroundLock background=new BackgroundLock();
+    private long transition;
+    private boolean stopped;
+    private final Runnable expireBackground=()->{
+        if(stopped && background.expired(SystemClock.elapsedRealtime())){
+            clearPending();
+            CameraCapture.clear(this);
+            lock();
+        }
+    };
     private CancellationSignal prompt;
     private volatile String sharedText;
     private static final String CLIP_OWNER="cn.anxin.local.COPY_ID";
@@ -86,8 +94,14 @@ public final class Vault extends Activity {
     private void toast(String msg){ runOnUiThread(()->Toast.makeText(this,msg,Toast.LENGTH_LONG).show()); }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        CameraCapture.clear(this);
+        new File(getCacheDir(),"scan.pdf").delete();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         view=new WebView(this);
+        if(Build.VERSION.SDK_INT>=33){
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::navigateBack);
+        }
         if(saved==null)receiveText(getIntent());
         view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings s=view.getSettings();
@@ -109,7 +123,10 @@ public final class Vault extends Activity {
             @Override public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> cb,FileChooserParams p){
                 if(selection!=null)selection.onReceiveValue(null);
                 selection=cb;
-                choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1);
+                boolean images=java.util.Arrays.asList(p.getAcceptTypes()).contains("image/*");
+                if(images&&p.isCaptureEnabled())choose(CameraCapture.intent(Vault.this),3);
+                else choose(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(images?"image/*":"*/*"),1);
                 return true;
             }
         });
@@ -141,9 +158,9 @@ public final class Vault extends Activity {
         splash.setOnClickListener(v->recreate());
     }
     private void choose(Intent i,int request){
-        picking=true;pickerDeadline=SystemClock.elapsedRealtime()+pickerLimitMs;
+        pickerDeadline=SystemClock.elapsedRealtime()+BackgroundLock.LIMIT;
         try{startActivityForResult(i,request);}
-        catch(ActivityNotFoundException|SecurityException e){picking=false;clearPending();toast("无法打开系统文件选择器，请检查可用应用");}
+        catch(ActivityNotFoundException|SecurityException e){clearPending();toast("无法打开系统文件选择器，请检查可用应用");}
     }
     private void clearPending(){
         if(selection!=null){selection.onReceiveValue(null);selection=null;}
@@ -164,11 +181,16 @@ public final class Vault extends Activity {
         }
         if(request==42){
             if(getPackageManager().canRequestPackageInstalls())install();
-            else {recoverAfterInstall=false;toast("未授权安装，离线功能不受影响");}
+            else {toast("未授权安装，离线功能不受影响");}
             return;
         }
-        picking=false;
         if(SystemClock.elapsedRealtime()>=pickerDeadline){clearPending();lock();toast("选择文件超时，已锁定资料库");return;}
+        if(request==3){
+            Uri shot=result==RESULT_OK?CameraCapture.finish(this):null;
+            if(shot==null)CameraCapture.clear(this);
+            if(selection!=null){selection.onReceiveValue(shot==null?null:new Uri[]{shot});selection=null;}
+            return;
+        }
         Uri uri=result==RESULT_OK&&data!=null?data.getData():null;
         if(uri!=null&&"content".equals(uri.getScheme())){
             if(request==1&&selection!=null){selection.onReceiveValue(new Uri[]{uri});selection=null;}
@@ -193,26 +215,54 @@ public final class Vault extends Activity {
         if(started)view.evaluateJavascript("window.lockVault?.()",null);
     }
     @Override protected void onStop(){
+        stopped=true;
+        transition++;
+        view.setAlpha(0f);
+        background.leave(SystemClock.elapsedRealtime());
+        view.removeCallbacks(expireBackground);
+        view.postDelayed(expireBackground,BackgroundLock.LIMIT);
         super.onStop();
-        if(!picking){view.setVisibility(View.INVISIBLE);lock();}
     }
     @Override protected void onResume(){
         super.onResume();
-        if(view!=null&&started){
-            view.evaluateJavascript("void 0",ignored->view.setVisibility(View.VISIBLE));
-            view.evaluateJavascript("window.refreshPermission?.()",null);
-            if(recoverAfterInstall&&local.hasHelper()){
-                recoverAfterInstall=false;
-                local.plugin("restore");
-            }
+        boolean returning=stopped;
+        stopped=false;
+        view.removeCallbacks(expireBackground);
+        final long version=++transition;
+        // Handler callbacks can be delayed during sleep. Check before showing any old frame.
+        if(background.resume(SystemClock.elapsedRealtime())){
+            clearPending();
+            CameraCapture.clear(this);
+            lock();
         }
+        if(!started){view.setAlpha(1f);return;}
+        view.evaluateJavascript("window.resumeVault?.("+returning+");window.refreshPermission?.()",ignored->{
+            if(stopped||version!=transition||isDestroyed())return;
+            view.postVisualStateCallback(version,new WebView.VisualStateCallback(){
+                @Override public void onComplete(long id){
+                    if(!stopped&&transition==id&&!isDestroyed())view.setAlpha(1f);
+                }
+            });
+        });
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
         view.evaluateJavascript("window.refreshPermission?.()",null);
     }
-    @Override public void onBackPressed(){lock();}
-    @Override protected void onDestroy(){focused=false;view.removeCallbacks(clearClip);sharedText=null;view.removeCallbacks(expireText);view.removeCallbacks(timeout);clearPending();incoming.close();view.destroy();super.onDestroy();}
+    private boolean navigatingBack;
+    @Override public void onBackPressed(){navigateBack();}
+    private void navigateBack(){
+        if(navigatingBack || isDestroyed() || stopped)return;
+        if(!started){moveTaskToBack(true);return;}
+        navigatingBack=true;
+        final long before=transition;
+        view.evaluateJavascript("window.navigateBack?.()",handled->{
+            navigatingBack=false;
+            // Only an explicit root response may background the activity.
+            if("false".equals(handled)&&before==transition&&!isDestroyed()&&!stopped)moveTaskToBack(true);
+        });
+    }
+    @Override protected void onDestroy(){transition++;view.removeCallbacks(expireBackground);pages.close();CameraCapture.clear(this);focused=false;view.removeCallbacks(clearClip);sharedText=null;view.removeCallbacks(expireText);view.removeCallbacks(timeout);clearPending();incoming.close();view.destroy();super.onDestroy();}
     private static byte[] decode(String s){return Base64.decode(s,Base64.URL_SAFE|Base64.NO_WRAP);}
     private static String encode(byte[] b){return Base64.encodeToString(b,Base64.URL_SAFE|Base64.NO_PADDING|Base64.NO_WRAP);}
     private void install(){
@@ -225,7 +275,7 @@ public final class Vault extends Activity {
             BundledPlugin.prepare(this);
             startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(BundledPlugin.URI,BundledPlugin.MIME)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        }catch(Exception e){recoverAfterInstall=false;toast("助手签名校验失败或系统不支持安装");}
+        }catch(Exception e){toast("助手签名校验失败或系统不支持安装");}
     }
     // Discover candidates only when requested. Never send the draft to a share target.
     private void chooseNotesApp(){
@@ -261,10 +311,18 @@ public final class Vault extends Activity {
         dialog.show();
     }
     private final class Local {
-        @JavascriptInterface public void pickerTimeout(int minutes){
-            // Keep the existing five-minute ceiling for pending plaintext.
-            pickerLimitMs=Math.min(5,Math.max(1,minutes))*60000L;
+        @JavascriptInterface public void finishScan(){pages.close();CameraCapture.clear(Vault.this);}
+        @JavascriptInterface public int openPdf(String data){return pages.open(Vault.this,data);}
+        @JavascriptInterface public String pdfPage(int index){return pages.page(index);}
+        @JavascriptInterface public String ocrAsset(String name){
+            if(!"ocr.js".equals(name)&&!"chi_sim.gz".equals(name)&&!"eng.gz".equals(name))return "";
+            try(InputStream in=getAssets().open(name);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] b=new byte[16384];
+                for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);
+                return name.equals("ocr.js")?out.toString("UTF-8"):encode(out.toByteArray());
+            }catch(IOException e){return "";}
         }
+        @JavascriptInterface public long elapsedTime(){return SystemClock.elapsedRealtime();}
         @JavascriptInterface public void openLocalNotes(){runOnUiThread(Vault.this::chooseNotesApp);}
         @JavascriptInterface public boolean hasText(){return sharedText!=null;}
         @JavascriptInterface public String takeText(){String text=sharedText;sharedText=null;return text==null?"":text;}
@@ -284,10 +342,13 @@ public final class Vault extends Activity {
         @JavascriptInterface public void plugin(String section){
             runOnUiThread(()->{
                 boolean restore="restore".equals(section);
-                if("install".equals(section)||(restore&&!hasHelper())){
-                    new AlertDialog.Builder(Vault.this).setTitle("安装备份助手")
-                        .setMessage("助手具有独立的联网权限。安装后默认不上传，需另行授权加密快照。系统可能要求允许本次安装，安装后可在系统设置关闭该权限。")
-                        .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{recoverAfterInstall=restore;install();}).show();
+                if("install".equals(section)){
+                    boolean update=helperUpdateAvailable();
+                    if(hasHelper()&&!update){toast("备份助手已是最新版本");return;}
+                    new AlertDialog.Builder(Vault.this).setTitle(update?"更新备份助手":"安装备份助手")
+                        .setMessage(update?"将使用内置安装包覆盖更新，保留连接设置和同步计划。请在系统安装界面确认更新。":
+                            "助手具有独立的联网权限。安装后默认不上传，需另行授权加密快照。系统可能要求允许本次安装，安装后可在系统设置关闭该权限。")
+                        .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->{install();}).show();
                     return;
                 }
                 if(!hasHelper()){toast("请安装同签名备份助手");return;}
@@ -298,6 +359,13 @@ public final class Vault extends Activity {
                     catch(Exception e){toast("无法启动助手，请检查版本");}
                 });
             });
+        }
+        @JavascriptInterface public boolean helperUpdateAvailable(){
+            if(!hasHelper())return false;
+            try{
+                return getPackageManager().getPackageInfo(BundledPlugin.PACKAGE,0).getLongVersionCode()
+                    <getPackageManager().getPackageInfo(getPackageName(),0).getLongVersionCode();
+            }catch(android.content.pm.PackageManager.NameNotFoundException e){return false;}
         }
         @JavascriptInterface public boolean hasHelper(){
             return getPackageManager().checkSignatures(getPackageName(),"cn.anxin.courier")
@@ -314,11 +382,30 @@ public final class Vault extends Activity {
             }catch(Exception e){return false;}
         }
         @JavascriptInterface public void schedule(String json){Alarms.schedule(Vault.this,json);}
-        @JavascriptInterface public boolean notifications(){return getSystemService(NotificationManager.class).areNotificationsEnabled();}
-        @JavascriptInterface public void permission(){
+        @JavascriptInterface public boolean notifications(){return Alarms.permitted(Vault.this);}
+        @JavascriptInterface public boolean notificationsEnabled(){return Alarms.enabled(Vault.this);}
+        @JavascriptInterface public void setNotifications(boolean on){
             runOnUiThread(()->{
-                if(Build.VERSION.SDK_INT>=33&&!notifications())requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},10);
-                else toast(notifications()?"通知已开启":"请在系统设置允许通知");
+                if(isDestroyed())return;
+                Alarms.setEnabled(Vault.this,on);
+                view.evaluateJavascript("window.refreshPermission?.()",null);
+                if(!on || notifications())return;
+                final String permission="android.permission.POST_NOTIFICATIONS";
+                SharedPreferences prefs=getSharedPreferences("alarms",0);
+                if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED
+                        && (!prefs.getBoolean("asked",false) || shouldShowRequestPermissionRationale(permission))){
+                    prefs.edit().putBoolean("asked",true).apply();
+                    requestPermissions(new String[]{permission},10);
+                    return;
+                }
+                boolean channel=getSystemService(NotificationManager.class).areNotificationsEnabled()
+                        && Alarms.channelBlocked(Vault.this);
+                Intent settings=new Intent(channel?android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS:
+                        android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());
+                if(channel)settings.putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,"tasks");
+                try{startActivity(settings);}
+                catch(ActivityNotFoundException e){toast("请在系统设置中允许安心匣发送通知");}
             });
         }
         @JavascriptInterface public void calendar(long start,String day){
@@ -366,11 +453,19 @@ public final class Vault extends Activity {
                 getSharedPreferences("bio",0).edit().clear().apply();view.evaluateJavascript("window.bioChanged?.()",null);toast("已关闭");}
             catch(Exception e){toast("无法关闭，请重试");}
         });}
-        @JavascriptInterface public void biometric(String value,int request){runOnUiThread(()->bio(value,request));}
+        @JavascriptInterface public void biometric(String value,int request,String purpose){
+            runOnUiThread(()->bio(value,request,purpose));
+        }
     }
-    private void bio(String value,int request){
+    private void fallback(int request,boolean setup){
+        if(isDestroyed())return;
+        if(setup)toast("未启用生物识别");
+        else view.evaluateJavascript("window.bioFallback?.("+request+")",null);
+    }
+    private void bio(String value,int request,String purpose){
         if(prompt!=null){prompt.cancel();prompt=null;}
         boolean setup=!value.isEmpty();
+        if(stopped||isFinishing()||isDestroyed()){fallback(request,setup);return;}
         SharedPreferences prefs=getSharedPreferences("bio",0);
         try {
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
@@ -386,10 +481,23 @@ public final class Vault extends Activity {
             }
             final CancellationSignal current=new CancellationSignal();
             prompt=current;
-            new BiometricPrompt.Builder(this).setTitle(setup?"启用生物识别":"安心匣 · 验证身份")
+            final BiometricAttempts attempts=new BiometricAttempts();
+            Runnable usePassword=()->{
+                if(current!=prompt)return;
+                prompt=null;
+                current.cancel();
+                fallback(request,setup);
+            };
+            new BiometricPrompt.Builder(this).setTitle("安心匣 · "+purpose)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButton("取消",getMainExecutor(),(d,i)->{}).build()
-                .authenticate(new BiometricPrompt.CryptoObject(cipher),prompt,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                .setNegativeButton(setup?"取消":"使用主密码",getMainExecutor(),(d,i)->usePassword.run()).build()
+                .authenticate(new BiometricPrompt.CryptoObject(cipher),current,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                    @Override public void onAuthenticationFailed(){
+                        if(attempts.failed())usePassword.run();
+                    }
+                    @Override public void onAuthenticationError(int code,CharSequence message){
+                        usePassword.run();
+                    }
                     @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result){
                         if(current!=prompt || current.isCanceled())return;
                         prompt=null;
@@ -402,9 +510,12 @@ public final class Vault extends Activity {
                                 view.evaluateJavascript("window.bioOpen('"+encode(raw)+"',"+request+")",null);
                                 java.util.Arrays.fill(raw,(byte)0);
                             }
-                        }catch(Exception e){toast("请使用主密码");}
+                        }catch(Exception e){fallback(request,setup);}
                     }
                 });
-        }catch(Exception e){toast("生物识别未设置或不可用，请使用主密码");}
+        }catch(Exception e){
+            prompt=null;
+            fallback(request,setup);
+        }
     }
 }

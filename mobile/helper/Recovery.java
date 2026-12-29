@@ -28,16 +28,18 @@ public final class Recovery extends PluginScreen {
         busy=false;
         handler.removeCallbacks(clock);
         heading("从云端恢复");
-        label("只需一次性恢复码。下载后会自动返回安心匣，在本机输入备份口令。");
+        banner("download","取回加密备份","下载后自动返回安心匣，备份口令只在本机输入。");
+        section("恢复验证");
         EditText address=field("HTTPS 备份服务地址",false);
         address.setText(server);
         address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        label("请核对上方地址，再粘贴一整行恢复码。");
+        address.setHint("https://example.com");
         EditText code=field("一次性恢复码（8 组字符）",true);
+        label("列出备份后，恢复码立即失效。请在 5 分钟内下载一个版本。没有备份时不会消耗恢复码。");
         status=label(message);
         if(message.isEmpty())status.setVisibility(android.view.View.GONE);
-        else status.setTextColor(0xff9c381f);
-        primary("查看备份版本",v->{
+        else status.setTextColor(RED);
+        submit("查看备份版本",v->{
             if(busy)return;
             String raw;
             try{raw=RecoveryClient.normalize(code.getText().toString());}
@@ -49,7 +51,7 @@ public final class Recovery extends PluginScreen {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(),0);
             busy=true;
             address.setEnabled(false);code.setEnabled(false);v.setEnabled(false);
-            status.setVisibility(android.view.View.VISIBLE);status.setTextColor(green);
+            status.setVisibility(android.view.View.VISIBLE);status.setTextColor(LINK);
             status.setText("正在查询备份…");
             RecoveryClient current=client;
             deadline=SystemClock.elapsedRealtime()+300000L;
@@ -60,7 +62,6 @@ public final class Recovery extends PluginScreen {
                 }catch(Exception e){failed(e,false);}
             }).start();
         });
-        label("列出备份后，恢复码立即失效。请在 5 分钟内下载一个版本。没有备份时不会消耗恢复码。");
     }
     private boolean alive(){return !isFinishing()&&!isDestroyed();}
     private final Runnable clock=new Runnable(){
@@ -75,18 +76,18 @@ public final class Recovery extends PluginScreen {
     private void choices(){
         busy=false;
         heading("选择一个备份");
-        status=label("");status.setTextColor(green);
-        label("按上传时间排列（北京时间）。下载后会在安心匣内解密，已有资料库仅可只读打开。");
+        banner("download","选择备份版本","按上传时间排列（北京时间）。已有资料库仅可只读打开。");
+        status=value("");status.setTextColor(LINK);
+        section("可用备份");
         for(RecoveryClient.Choice choice:page.versions){
             String title=choice.stamp+"  ·  "+choice.size+" KB";
-            Button button=action(title+"\n"+(choice==page.versions.get(0)?"最新备份":"版本 "+choice.version)+"    下载",v->{
+            menu("download",choice.stamp,(choice==page.versions.get(0)?"最新备份":"版本 "+choice.version)+" · "+choice.size+" KB",LINK,PALE,v->{
                 if(busy||page==null)return;
                 new AlertDialog.Builder(this).setTitle("下载这份加密备份？")
                     .setMessage(title+"\n本次只能下载一个版本，请保持网络连接。")
                     .setNegativeButton("取消",null)
                     .setPositiveButton("下载并返回安心匣",(d,i)->download(choice)).show();
             });
-            button.setPadding(dp(12),dp(12),dp(12),dp(12));
         }
         clock.run();
     }
@@ -94,7 +95,7 @@ public final class Recovery extends PluginScreen {
         if(busy||page==null||SystemClock.elapsedRealtime()>=deadline)return;
         busy=true;handler.removeCallbacks(clock);
         heading("正在下载加密备份");
-        label(choice.stamp+"  ·  "+choice.size+" KB");
+        banner("download",choice.stamp,choice.size+" KB");
         put(new ProgressBar(this));
         label("请保持连接，完成后自动返回安心匣。");
         RecoveryClient.Page selected=page;

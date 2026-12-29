@@ -19,14 +19,14 @@ function fixture() {
       { label: '到期时间', kind: 'date' },
     ],
   })
-  prefs.hidden = ['wallet']
+  prefs.hidden = ['exchange']
   prefs.aliases = rules
   prefs.order.reverse()
   return p.preferences(prefs)
 }
 test('Defaults cover every built-in, hidden items remain searchable and invalid settings are rejected', () => {
   const pref = p.defaults()
-  assert.deepEqual([...pref.order].sort(), Object.keys(m.labels).sort())
+  assert.deepEqual([...pref.order].sort(), Object.keys(m.labels).filter((k) => k !== 'wallet').sort())
   const row = m.item('wallet')
   row.title = 'Test wallet'
   const config = fixture()

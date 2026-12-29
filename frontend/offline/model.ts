@@ -64,7 +64,7 @@ const more: Partial<Record<Kind, Field[]>> = {
     text('fees', '年费及消费要求'),
   ],
   account: [
-    pick('usage', '账号类型', '通用', '证券', '设备 / 门锁'),
+    pick('usage', '账号类型', '通用', '证券', '设备 / 门锁', '银行支付密码'),
     ...account,
     text('securityId', '证券号', 'password'),
     text('fundId', '资金账号', 'password'),
@@ -178,6 +178,7 @@ export function schema(kind: Kind): Field[] {
   return [...base, ...(more[kind] || [])]
 }
 export function displayField(kind: Kind, field: Field, data: Record<string, string>) {
+  if (kind === 'account' && data.usage === '银行支付密码' && field.key === 'password') return '支付密码'
   if (kind === 'account' && data.usage === '设备 / 门锁' && field.key === 'password') return '日常口令'
   if (kind === 'card' && data.product === 'U卡' && field.key === 'currency') return '结算币种'
   if (kind === 'card' && field.key === 'bank') return '银行 / 发卡平台'
@@ -189,15 +190,11 @@ export function displayField(kind: Kind, field: Field, data: Record<string, stri
   }
   return field.label
 }
-export function filterOptions(kind: Kind) {
-  return schema(kind)
-    .filter((f) => f.key === 'status' || f.key === 'channel')
-    .flatMap((f) => f.options || [])
-}
 export function secret(kind: Kind, key: string) {
   return (
     (kind === 'vps' && ['backup', 'maintenance', 'rules', 'services', 'panel'].includes(key)) ||
     (kind === 'note' && (key === 'content' || key === 'notes')) ||
+    (kind === 'account' && key === 'notes') ||
     isSensitive(kind, key) ||
     isSensitive(kind === 'exchange' ? 'account' : kind, key) ||
     schema(kind).some((f) => f.key === key && f.type === 'password')
@@ -304,7 +301,7 @@ export function search(row: RecordItem, q: string) {
     'channel',
     'website',
   ]
-  return [row.title, ...safe.map((k) => row.data[k])].join(' ').toLowerCase().includes(q.trim().toLowerCase())
+  return [row.title, labels[row.category], ...safe.map((k) => row.data[k])].join(' ').toLowerCase().includes(q.trim().toLowerCase())
 }
 export function links(rows: RecordItem[], row: RecordItem) {
   return rows.filter(
@@ -340,15 +337,18 @@ export function phoneMatch(a: RecordItem, b: RecordItem) {
   const key = phoneKey(phone.data.phone)
   return !!key && [account.data.username, account.data.bound_contact].some((v) => phoneKey(v) === key)
 }
+export function categoryScope(id: string) {
+  return id === 'wallet' ? 'exchange' : id
+}
 export function groupScope(row: RecordItem) {
-  return row.category === 'note' && row.templateId ? row.templateId : row.category
+  return row.category === 'note' && row.templateId ? row.templateId : categoryScope(row.category)
 }
 export function groupsFor(db: Store, id: string) {
-  return id === 'account' ? db.tabs : (db.groups?.['group:' + id] ?? [])
+  return id === 'account' ? db.tabs : (db.groups?.['group:' + categoryScope(id)] ?? [])
 }
 export function setGroups(db: Store, id: string, names: string[]) {
   if (id === 'account') db.tabs = names
-  else db.groups = { ...db.groups, ['group:' + id]: names }
+  else db.groups = { ...db.groups, ['group:' + categoryScope(id)]: names }
 }
 export function groupOf(row: RecordItem, tabs: string[]) {
   return (
@@ -357,14 +357,48 @@ export function groupOf(row: RecordItem, tabs: string[]) {
       '')
   )
 }
+export const groupLimit = 8
+export function matchesGroups(r: RecordItem, tabs: string[], picked: string[]) {
+  return !picked.length || picked.includes(groupOf(r, tabs))
+}
+export type GroupRemoval = { action: 'trash' | 'move' | 'split'; target: string; selected: string[] }
+export function removeGroup(db: Store, id: string, name: string, plan: GroupRemoval) {
+  const groups = groupsFor(db, id)
+  if (!name || !groups.includes(name)) throw Error('分组已变更')
+  if (plan.action !== 'trash' && (plan.target === name || (plan.target && !groups.includes(plan.target))))
+    throw Error('请选择其他分组')
+  const items = db.items.filter((r) => groupScope(r) === categoryScope(id) && groupOf(r, db.tabs) === name)
+  const picked = new Set(plan.selected)
+  if (
+    plan.action === 'split' &&
+    (!picked.size || items.filter((r) => !r.deleted_at && picked.has(r.key)).length !== picked.size)
+  )
+    throw Error('请选择要移动的资料')
+  const now = new Date().toISOString()
+  for (const row of items) {
+    row.group = ''
+    if (row.deleted_at) continue
+    if (plan.action === 'trash') row.deleted_at = now
+    else if (plan.action === 'move' || picked.has(row.key)) row.group = plan.target
+    row.updated_at = now
+  }
+  setGroups(
+    db,
+    id,
+    groups.filter((g) => g !== name),
+  )
+}
 export function renameGroup(db: Store, from: string, to: string, id = 'account') {
   const name = to.trim()
   const groups = groupsFor(db, id)
+  if (!from && !name) throw Error('请输入分组名')
+  if (name === '默认分组' || name === '未分组') throw Error('请选择默认分组或换一个名称')
+  if (!from && groups.length >= groupLimit) throw Error('每个分类最多 8 个分组，请先删除一个分组')
   if (name.length > 40 || (name && groups.some((t) => t !== from && t.toLowerCase() === name.toLowerCase())))
     throw Error('分组名重复或过长')
   if (from) {
     if (!groups.includes(from)) throw Error('分组已变更')
-    for (const row of db.items) if (groupScope(row) === id && groupOf(row, db.tabs) === from) row.group = name
+    for (const row of db.items) if (groupScope(row) === categoryScope(id) && groupOf(row, db.tabs) === from) row.group = name
     setGroups(db, id, groups.map((t) => (t === from ? name : t)).filter(Boolean))
   } else if (name) setGroups(db, id, [...groups, name])
   else throw Error('请输入分组名')
@@ -380,7 +414,7 @@ export function ensureGroup(db: Store, id: string, to: string) {
 export function moveGroup(db: Store, id: string, keys: string[], to: string) {
   const chosen = new Set(keys)
   const rows = db.items.filter((r) => chosen.has(r.key))
-  if (!rows.length || rows.length !== chosen.size || rows.some((r) => groupScope(r) !== id))
+  if (!rows.length || rows.length !== chosen.size || rows.some((r) => groupScope(r) !== categoryScope(id)))
     throw Error('请选择同一分类中的资料')
   const name = ensureGroup(db, id, to)
   for (const r of rows) {
@@ -402,6 +436,20 @@ export function validateGroups(db: Store) {
     db.items.some((r) => r.group !== undefined && typeof r.group !== 'string')
   )
     throw Error('分组格式不正确')
+}
+// Merge legacy folders at load time, without changing record types or throwing away overflow groups.
+export function mergeWalletGroups(db: Store) {
+  if (!db.groups?.['group:wallet']) return
+  const names = new Map<string, string>()
+  for (const name of [...groupsFor(db, 'exchange'), ...db.groups['group:wallet']]) {
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name)
+  }
+  for (const row of db.items) {
+    if (groupScope(row) === 'exchange' && row.group)
+      row.group = names.get(row.group.toLowerCase()) ?? row.group
+  }
+  setGroups(db, 'exchange', [...names.values()])
+  delete db.groups['group:wallet']
 }
 export function today(d = new Date()) {
   return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)

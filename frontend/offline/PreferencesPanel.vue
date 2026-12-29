@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { labels, schema, type Kind } from './model'
-import { idleOptions, revealOptions, defaults, tileName, type Preferences } from './preferences'
+import { defaults, tileName, type Preferences } from './preferences'
 import { isBuiltinLabel } from './intake'
 import VaultIcon from './VaultIcon.vue'
 const props = defineProps<{ initial: Preferences; section: string; busy: boolean; used: string[] }>()
 const emit = defineEmits<{ cancel: []; save: [value: Preferences] }>()
 const form = ref<Preferences>(JSON.parse(JSON.stringify(props.initial)))
+defineExpose({ form })
 const kinds = (Object.keys(labels) as Kind[]).filter((k) => k !== 'wallet')
 function move(i: number, offset: number) {
   const order = form.value.order
@@ -31,7 +32,7 @@ function removeTemplate(i: number) {
 </script>
 <template>
   <form class="preferences" @submit.prevent="emit('save', form)">
-    <h1>{{ section }}<button type="button" :disabled="busy" @click="emit('cancel')">取消</button></h1>
+    <h1>{{ section }}</h1>
     <template v-if="section === '首页分类'">
       <p>勾选要显示的分类，使用箭头调整顺序。隐藏后仍可搜索资料，提醒照常生效。</p>
       <div v-for="(id, i) in form.order" :key="id" class="order">
@@ -133,18 +134,11 @@ function removeTemplate(i: number) {
     </template>
     <template v-else>
       <div class="panel">
-        <strong>保护资料</strong>
-        <label
-          >闲置后锁定<select v-model="form.idleMinutes">
-            <option v-for="n in idleOptions" :value="n">{{ n }} 分钟</option>
-          </select></label
-        >
-        <label
-          >验证后显示敏感信息<select v-model="form.revealSeconds">
-            <option v-for="n in revealOptions" :value="n">{{ n }} 秒</option>
-          </select></label
-        >
-        <small>切换到其他应用仍会自动锁定。</small>
+        <strong>应用访问锁</strong>
+        <p>前台使用不限时。退到后台满 5 分钟、重新启动或点击右上角的锁时，需要重新解锁。</p>
+        <strong>敏感资料锁</strong>
+        <p>首次查看、复制或编辑敏感资料时单独验证，5 分钟内跨资料通用。切后台也计时，手动锁定会立即结束授权。</p>
+        <small>导出备份与附件、永久删除等操作仍需单独验证。</small>
       </div>
       <div class="panel">
         <strong>新建提醒的默认值</strong>
@@ -155,16 +149,13 @@ function removeTemplate(i: number) {
         <small>适用于新建待办、证件到期、手机号保号和服务器续费，可逐条修改。</small>
       </div>
     </template>
-    <div class="save-bar"><button class="primary" :disabled="busy">保存设置</button></div>
+    <div class="edit-actions split-actions">
+      <button type="button" :disabled="busy" @click="emit('cancel')">取消</button>
+      <button class="primary" :disabled="busy">保存设置</button>
+    </div>
   </form>
 </template>
 <style scoped>
-.preferences .save-bar {
-  position: sticky;
-  bottom: 0;
-  background: white;
-  padding-bottom: env(safe-area-inset-bottom);
-}
 .order,
 .template-field {
   display: grid;

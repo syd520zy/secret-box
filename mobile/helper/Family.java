@@ -25,10 +25,15 @@ public final class Family extends PluginScreen {
         generation++;busy=false;token="";pending=null;handler.removeCallbacks(timeout);
         heading("家庭传承");
         base=Upload.base(this);
-        if(base.isEmpty()){label("请先在备份助手中配置 HTTPS 服务地址。");return;}
-        label("服务  "+base+"\n使用独立管理令牌，仅在本次操作期间有效。请勿填写资料库密码。");
+        if(base.isEmpty()){
+            banner("server","尚未配置服务","请返回备份助手，先完成连接设置。");
+            action("返回备份助手",v->back());return;
+        }
+        banner("family","管理家庭传承","管理令牌仅在本次操作期间有效。请勿填写资料库密码。");
+        section("管理验证");
+        label(base);
         EditText secret=field("家庭管理令牌",true);
-        primary("连接并查看",v->{
+        submit("连接并查看",v->{
             if(busy)return;
             token=secret.getText().toString().trim();secret.setText("");
             if(token.length()<32){token="";feedback("请检查管理令牌");return;}
@@ -46,9 +51,10 @@ public final class Family extends PluginScreen {
             .setPositiveButton("确认",(d,i)->{if(version==generation&&!token.isEmpty())next.run();}).show();
     }
     private void verify(String key,String email){
-        action("发送验证码",v->confirm("向 "+email+" 发送验证邮件？",()->request(params("action","challenge","id",key),null,null)));
-        EditText code=field("输入邮箱验证码",true);
-        action("确认邮箱",v->{
+        EditText code=field("邮箱验证码",true);
+        actions("发送验证码",v->confirm("向 "+email+" 发送验证邮件？",()->request(params("action","challenge","id",key),null,null)),
+            "确认邮箱",v->{
+            if(code.getText().toString().trim().isEmpty()){feedback("请填写邮箱验证码");return;}
             String value=code.getText().toString().trim();code.setText("");
             request(params("action","verify","id",key,"code",value),null,null);
         });
@@ -56,18 +62,21 @@ public final class Family extends PluginScreen {
     private String stamp(JSONObject o,String k){return date((long)(1000*o.optDouble(k,0)));}
     private void render(JSONObject state)throws JSONException{
         heading("家庭传承");
-        label("最近本人签到  "+stamp(state,"last")+"\n设备同步  "+stamp(state,"device")+
-            (state.isNull("warned")?"\n未进入等待期":"\n已进入等待期，请在助手中本人签到取消"));
+        refreshButton(v->request(null,null,null));
+        banner("check",state.isNull("warned")?"未进入等待期":"已进入等待期，请本人签到取消",
+            "最近签到  "+stamp(state,"last")+"\n设备同步  "+stamp(state,"device"));
         action("结束管理",v->lock());
         boolean owner=state.getBoolean("ownerVerified");
-        label("本人邮箱  "+state.getString("owner")+(owner?" · 已验证":" · 待验证"));
+        section(owner?"本人邮箱 · 已验证":"本人邮箱 · 待验证");
+        value(state.getString("owner"));
         if(!owner)verify("owner",state.getString("owner"));
-        label("触发规则 · 按上次本人签到计时");
+        section("触发规则");
         EditText days=field("失联天数",false),grace=field("预警后等待天数",false);
         days.setInputType(2);grace.setInputType(2);
-        days.setText(""+state.getInt("days"));grace.setText(""+state.getInt("grace"));
-        label("先填写失联天数，再填写预警后的等待天数。均为 1～365 天。");
-        action("保存规则",v->{
+        String savedDays=state.getString("days"),savedGrace=state.getString("grace");
+        days.setText(savedDays);grace.setText(savedGrace);
+        label("从上次本人签到开始计时，两项均为 1～365 天。");
+        actions("重置",v->{days.setText(savedDays);grace.setText(savedGrace);},"保存规则",v->{
             try{
                 int d=Integer.parseInt(days.getText().toString()),g=Integer.parseInt(grace.getText().toString());
                 if(d<1||g<1||d>365||g>365)throw new IllegalArgumentException();
@@ -75,27 +84,29 @@ public final class Family extends PluginScreen {
                 confirm("失联 "+d+" 天提醒本人，再等待 "+g+" 天交付。修改不会重置签到时间。",()->request(data,null,null));
             }catch(Exception e){feedback("请填写有效天数");}
         });
-        label("联系人与资料包").setTextSize(21);
+        section("联系人与资料包");
         label("请先在安心匣 → 我的 → 导出部分资料，核对字段。只读包口令请线下单独交付。");
         JSONArray people=state.getJSONArray("contacts");
         for(int n=0;n<people.length();n++){
             JSONObject person=people.getJSONObject(n);
             String id=UUID.fromString(person.getString("id")).toString(),email=person.getString("email");
             boolean verified=person.getBoolean("verified");
-            label(person.getString("name")+"  "+email+"\n"+(verified?"已验证":"待验证")+" · 最近上传  "+stamp(person,"uploaded")+
+            section(person.getString("name"));
+            value(email);
+            label((verified?"已验证":"待验证")+" · 最近上传  "+stamp(person,"uploaded")+
                 (person.getBoolean("sent")?" · 已发送":""));
             if(!verified)verify(id,email);
-            else if(owner)primary("指定或替换只读包",v->confirm("将选中的只读包绑定至 "+email+"。请确认已在线下交付独立口令。",()->{
+            else if(owner)action("指定或替换只读包",v->confirm("将选中的只读包绑定至 "+email+"。请确认已在线下交付独立口令。",()->{
                 pending=id;
                 try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),20);}
                 catch(ActivityNotFoundException e){pending=null;feedback("未找到文件选择器");}
             }));
-            action("撤销并移除联系人",v->confirm("撤销 "+email+" 的链接和服务器交付包。已下载的副本无法撤回。",()->request(params("action","remove","id",id),null,null)));
+            action("撤销并移除联系人",v->confirm("撤销 "+email+" 的链接和服务器交付包。已下载的副本无法撤回。",()->request(params("action","remove","id",id),null,null))).setTextColor(RED);
         }
-        label("添加联系人");
+        section("添加联系人");
         EditText name=field("称呼",false),address=field("接收邮箱",false);
-        primary("添加联系人",v->request(params("action","add","name",name.getText().toString().trim(),"email",address.getText().toString().trim()),null,null));
-        action("刷新状态",v->request(null,null,null));
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        actions("清空",v->{name.setText("");address.setText("");},"添加联系人",v->request(params("action","add","name",name.getText().toString().trim(),"email",address.getText().toString().trim()),null,null));
     }
     private static byte[] read(InputStream in,int limit)throws IOException{
         ByteArrayOutputStream result=new ByteArrayOutputStream();

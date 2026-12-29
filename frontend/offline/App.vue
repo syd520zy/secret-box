@@ -6,11 +6,14 @@ import {
   verifySeed,
   schema,
   displayField,
-  filterOptions,
   secret,
   search,
   links,
   groupScope,
+  groupLimit,
+  removeGroup,
+  matchesGroups,
+  type GroupRemoval,
   groupsFor,
   setGroups,
   moveGroup,
@@ -81,6 +84,12 @@ import {
   type Candidate,
 } from './review'
 import { authorization } from './authorization'
+import { suspendView, takeView } from './resume'
+import GroupStrip from './GroupStrip.vue'
+import GroupDelete from './GroupDelete.vue'
+import ScanControls from './ScanControls.vue'
+import { ScanJob } from './scan'
+import { scanFields, fillScan, type Conflict } from './scan-fields'
 import CopyButton from './CopyButton.vue'
 import CurrencyAccounts from './CurrencyAccounts.vue'
 import { primaryFields, hasDeadline, reminderDetail } from './form'
@@ -113,7 +122,6 @@ async function savePreferences(value: Preferences) {
   const next = clone(db.value!)
   next.preferences = preferences(value, page.value !== '识别别名')
   await save(next)
-  active()
   if (!error.value) {
     go('我的')
     notice.value = '设置已保存'
@@ -126,34 +134,75 @@ function openTile(id: string) {
     templateId.value = id
   }
 }
-const rowLabel = (r: RecordItem) => tileName(tileFor(r, prefs.value), prefs.value)
+const rowLabel = (r: RecordItem) =>
+  r.category === 'exchange' || r.category === 'wallet' ? labels[r.category] : tileName(tileFor(r, prefs.value), prefs.value)
+const choosingType = ref(false)
+function addRecord(k: Kind) {
+  if (k === 'exchange') {
+    choosingType.value = true
+    return
+  }
+  edit(template.value ? newFromTemplate(template.value) : item(k))
+}
+function chooseRecord(k: 'exchange' | 'wallet') {
+  choosingType.value = false
+  edit(item(k))
+}
 const fieldsFor = (r: RecordItem) =>
   r.category === 'note' && r.templateId ? schema('note').filter((f) => r.data[f.key]) : schema(r.category)
 
 const units: Partial<Record<string, string>> = {
   card: '张',
   phone: '个',
-  wallet: '个',
   vps: '台',
   insurance: '份',
   document: '份',
   contract: '份',
 }
-const access = authorization()
+const access = authorization(() => bridge?.elapsedTime?.() ?? performance.now())
+const dataOpen = ref(false)
+const borrowed = ref(false)
+let freshAuth = false
+function refreshDataLock() {
+  clearTimeout(relock)
+  const left = access.remaining()
+  dataOpen.value = left > 0
+  if (left > 0) relock = window.setTimeout(refreshDataLock, Math.ceil(left))
+  else concealed.value = false
+}
+function grantDataAccess() {
+  access.verified()
+  concealed.value = false
+  refreshDataLock()
+}
 const bioEnabled = ref(Boolean(bridge?.bioEnabled?.()))
 const canBio = computed(() => bioEnabled.value && !readOnly.value && auth.value !== '启用生物识别')
 function refreshBio() {
   bioEnabled.value = Boolean(bridge?.bioEnabled?.())
 }
+const bioPending = ref(false)
 function requestBio() {
-  if (busy.value || !bioEnabled.value || readOnly.value || (db.value && !auth.value)) return
-  bridge.biometric('', access.begin())
+  if (busy.value || bioPending.value || !canBio.value || !snap.value || !ready.value) return
+  if (db.value ? !auth.value : mode.value !== '登录') return
+  const token = access.begin()
+  bioPending.value = true
+  try {
+    bridge.biometric('', token, auth.value || '解锁资料库')
+  } catch {
+    bioFallback(token)
+  }
+}
+function bioFallback(token: number) {
+  if (!access.consume(token)) return
+  bioPending.value = false
+  error.value = '请使用主密码验证'
 }
 function toggleBio() {
   if (bioEnabled.value) ask('关闭生物识别', () => bridge.disableBio(), true)
-  else ask('启用生物识别', () => bridge.biometric(encode64(session!.raw), access.begin()), true)
+  else ask('启用生物识别', () => bridge.biometric(encode64(session!.raw), access.begin(), '启用生物识别'), true)
 }
 const pluginReady = ref(Boolean(bridge?.hasHelper?.()))
+const helperUpdate = ref(Boolean(bridge?.helperUpdateAvailable?.()))
 function navigate(p: string) {
   if (p === '助手') bridge?.plugin('backup')
   else go(p)
@@ -175,9 +224,7 @@ const pass = ref(''),
   check = ref(''),
   file = shallowRef<File>()
 const kind = ref<Kind>(),
-  filter = ref(''),
   query = ref(''),
-  sub = ref(''),
   scope = ref('正常'),
   tab = ref('')
 const current = ref(''),
@@ -213,15 +260,14 @@ function importLogin(id: string, keys: LoginField[]) {
     const currentSource = lookup.value.get(id)
     if (!currentSource || draft.value !== original) return
     copyLogin(original, currentSource, keys)
+    borrowed.value = true
     sourceRevision.value++
     notice.value = '已填入' + keys.map((k) => names[k]).join('、') + '，请核对后保存'
   })
 }
 function startMaker() {
-  ask('生成随机密码', () => {
-    copied.value = ''
-    maker.value = true
-  })
+  copied.value = ''
+  maker.value = true
 }
 function applyPassword(password: string) {
   if (!maker.value || !password) return
@@ -304,7 +350,43 @@ const newGroup = ref('')
 const groupPanel = ref(false)
 const renaming = ref('')
 const groupTarget = ref<RecordItem>()
-const groupFilter = ref<string | null>(null)
+const groupFilter = ref<string[]>([])
+const deleting = ref('')
+const groupItems = computed(() =>
+  records.value.filter(
+    (r) => !r.deleted_at && groupScope(r) === groupId.value && groupOf(r, db.value!.tabs) === deleting.value,
+  ),
+)
+function manageGroup(name: string) {
+  if (readOnly.value || batch.value) return
+  openGroups()
+  tab.value = renaming.value = name
+}
+function toggleGroup(name: string) {
+  groupFilter.value = groupFilter.value.includes(name)
+    ? groupFilter.value.filter((g) => g !== name)
+    : [...groupFilter.value, name]
+}
+function requestRemoval(name: string) {
+  deleting.value = name
+  error.value = ''
+}
+function deleteGroup(plan: GroupRemoval) {
+  const name = deleting.value,
+    id = groupId.value
+  const action = async () => {
+    const next = clone(db.value!)
+    removeGroup(next, id, name, plan)
+    await save(next)
+    groupFilter.value = groupFilter.value.filter((g) => g !== name)
+    deleting.value = renaming.value = ''
+    groupPanel.value = false
+    notice.value = '已删除分组'
+  }
+  if (plan.action === 'trash' && groupItems.value.length) ask('移入回收站', action)
+  else run(action)
+}
+
 const batch = ref(false)
 const checked = ref<string[]>([])
 const moving = computed(() => !!groupTarget.value || batch.value)
@@ -312,8 +394,9 @@ const groupId = computed(() =>
   groupTarget.value ? groupScope(groupTarget.value) : templateId.value || kind.value || '',
 )
 const groupNames = computed(() => (db.value ? groupsFor(db.value, groupId.value) : []))
-watch([query, filter, sub, groupFilter], () => (checked.value = []))
+watch([query, groupFilter], () => (checked.value = []))
 function openGroups(row?: RecordItem) {
+  deleting.value = ''
   groupTarget.value = row
   groupPanel.value = true
   tab.value = renaming.value = error.value = ''
@@ -339,12 +422,13 @@ function updateGroup(to: string, from = '') {
     if (move) to = moveGroup(next, id, target ? [target.key] : checked.value, name)
     else renameGroup(next, from, name, id)
     await save(next)
-    if (!move && from && groupFilter.value === from) groupFilter.value = name || null
-    if (move && !target && groupFilter.value !== null) groupFilter.value = to
+    if (!move && from)
+      groupFilter.value = groupFilter.value.map((g) => (g === from ? name : g)).filter(Boolean)
+    if (move && !target && groupFilter.value.length) groupFilter.value = to ? [to] : []
     groupPanel.value = batch.value = false
     checked.value = []
     notice.value = move
-      ? '已移动到' + (to || '未分组')
+      ? '已移动到' + (to || '默认分组')
       : from
         ? name
           ? '已修改分组'
@@ -383,12 +467,13 @@ function offerDates(rows: RecordItem[], batch: boolean, configure: boolean, comm
     },
   }
 }
-function configureDates(id: string) {
-  if (!db.value || readOnly.value || busy.value) return
+function configureDates(id: string, resuming = false) {
+  if (!db.value || readOnly.value || (busy.value && !resuming)) return
   const next = clone(db.value)
   const row = next.items.find((r) => r.key === id)
   if (!row) return
   error.value = ''
+  if (resuming && !dateOptions(row).length) return
   return offerDates([row], false, true, async () => {
     row.updated_at = new Date().toISOString()
     await save(next)
@@ -484,6 +569,8 @@ async function importText(e: Event) {
   const source = input.files?.[0]
   input.value = ''
   if (!source) return
+  if (source.type.startsWith('image/') || /\.(pdf|png|jpg|jpeg|webp)$/i.test(source.name))
+    return await scan(source, false)
   const id = epoch
   const word = /\.docx$/i.test(source.name)
   const html = /\.html?$/i.test(source.name)
@@ -526,47 +613,50 @@ function recognizeInput() {
   return run(async () => parseInput())
 }
 function saveCandidates(index?: number) {
-  return run(async () => {
-    const id = epoch,
-      rows = candidates.value
-    const indexes = included(rows, index)
-    invalidRow.value = -1
-    let next: Store
-    try {
-      next = await prepareBatch(db.value!, rows, indexes, photos.value, () => ensure(id))
-    } catch (e) {
-      ensure(id)
-      if (e instanceof ReviewFailure) {
-        invalidRow.value = e.index
-        error.value = e.message
-        await nextTick()
-        document.getElementById('import-' + e.index)?.scrollIntoView({ block: 'start' })
-        return
-      }
-      throw e
-    }
+  return run(() => prepareCandidates(index))
+}
+async function prepareCandidates(index?: number, resuming = false) {
+  const id = epoch,
+    rows = candidates.value
+  const indexes = included(rows, index)
+  invalidRow.value = -1
+  let next: Store
+  try {
+    next = await prepareBatch(db.value!, rows, indexes, photos.value, () => ensure(id))
+  } catch (e) {
     ensure(id)
-    await offerDates(next.items.slice(0, indexes.length), index === undefined, false, async () => {
-      await save(next)
-      ensure(id)
-      if (rows !== candidates.value) return
-      for (const i of indexes) rows[i] = null
-      inputText.value = ''
-      if (rows.every((c) => c === null)) {
-        photos.value = []
-        window.scrollTo(0, 0)
-      } else await focusPending(index ?? -1)
-    })
+    if (e instanceof ReviewFailure) {
+      invalidRow.value = e.index
+      error.value = e.message
+      await nextTick()
+      document.getElementById('import-' + e.index)?.scrollIntoView({ block: 'start' })
+      return
+    }
+    throw e
+  }
+  ensure(id)
+  if (resuming && !next.items.slice(0, indexes.length).some((r) => dateOptions(r).length)) return
+  await offerDates(next.items.slice(0, indexes.length), index === undefined, false, async () => {
+    await save(next)
+    ensure(id)
+    if (rows !== candidates.value) return
+    for (const i of indexes) rows[i] = null
+    inputText.value = ''
+    if (rows.every((c) => c === null)) {
+      photos.value = []
+      window.scrollTo(0, 0)
+    } else await focusPending(index ?? -1)
   })
 }
 const customName = ref(''),
   customKind = ref('text')
 const auth = ref(''),
   verifyPass = ref(''),
-  revealed = ref(false)
+  concealed = ref(false)
+const revealed = computed(() => dataOpen.value && !concealed.value)
+const origin = ref<{ page: '列表' | '资料'; scroll: number; title: string }>()
 let session: Session | undefined,
   epoch = 0,
-  timer = 0,
   relock = 0,
   authAction: (() => void | Promise<void>) | undefined
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
@@ -583,25 +673,9 @@ const rows = computed(
         return false
       if (scope.value === '收藏' && !r.favorite) return false
       if (kind.value && tileFor(r, prefs.value) !== (templateId.value || kind.value)) return false
-      if (groupFilter.value !== null && groupOf(r, db.value!.tabs) !== groupFilter.value) return false
-      if (filter.value && ![r.data.product, r.data.form, r.data.region].includes(filter.value)) return false
-      return (
-        (!sub.value || r.data.channel?.includes(sub.value) || r.data.status === sub.value) &&
-        search(r, query.value)
-      )
+      if (!matchesGroups(r, db.value!.tabs, groupFilter.value)) return false
+      return search(r, query.value)
     }) || [],
-)
-const filters = computed(() =>
-  kind.value === 'card'
-    ? [
-        ...new Set(
-          db
-            .value!.items.filter((x) => x.category === 'card' && !x.deleted_at)
-            .flatMap((x) => [x.data.product, x.data.form, x.data.region])
-            .filter(Boolean),
-        ),
-      ]
-    : [],
 )
 const preview = computed(() => (selection.value ? db.value!.items.filter((x) => allowed(x).length) : []))
 const protectedRow = (r: RecordItem) =>
@@ -610,11 +684,90 @@ const protectedRow = (r: RecordItem) =>
   r.category === 'vps' ||
   r.custom_fields.some((x) => x.kind === 'hidden' && x.value?.trim()) ||
   Object.keys(r.data).some((k) => secret(r.category, k) && !!r.data[k])
+const protectedEditor = computed(
+  () => page.value === '编辑' && !!draft.value && (borrowed.value || (!!selected.value && protectedRow(selected.value))),
+)
+const pausedEditor = computed(() => protectedEditor.value && !dataOpen.value)
+function resumeEditor() {
+  ask('解锁资料后继续编辑', () => {})
+}
+const linkedPath = ref<{ key: string; scroll: number }[]>([])
+const draftDirty = ref(false)
+const reminderDirty = ref(false)
+watch(draft, (next, old) => {
+  if (next && next === old) draftDirty.value = true
+}, { deep: true, flush: 'sync' })
+watch(rem, (next, old) => {
+  reminderDirty.value = !!next && next === old
+}, { deep: true, flush: 'sync' })
+
+function followLink(row: RecordItem) {
+  if (!selected.value) return
+  linkedPath.value.push({ key: selected.value.key, scroll: window.scrollY })
+  show(row)
+}
+function leaveEditor() {
+  if (!draft.value) return
+  if ((draftDirty.value || seedRepeat.value || newGroup.value || pending.size) &&
+      !confirm('放弃尚未保存的编辑？')) return
+  if (selected.value) show(selected.value, false)
+  else void returnToResults(draft.value)
+}
+// Return false only at a root where Android can safely send the task to the background.
+function navigateBack(): boolean {
+  if (busy.value || bioPending.value) return true
+  if (auth.value) cancelAuth()
+  else if (!db.value) {
+    if (mode.value === '登录') return false
+    switchMode()
+  } else if (maker.value) maker.value = false
+  else if (dateDialog.value && !pausedEditor.value) cancelDates()
+  else if (groupPanel.value) {
+    if (deleting.value) deleting.value = ''
+    else if (renaming.value) renaming.value = tab.value = ''
+    else groupPanel.value = false
+  } else if (choosingType.value) choosingType.value = false
+  else if (page.value === '编辑') leaveEditor()
+  else if (page.value === '详情') backFromDetail()
+  else if (page.value === '列表') {
+    if (batch.value) cancelBatch()
+    else go()
+  } else if (page.value === '资料') {
+    if (!query.value) return false
+    query.value = ''
+  } else if (page.value === '提醒') {
+    if (rem.value) {
+      if (!reminderDirty.value || confirm('放弃尚未保存的提醒？')) rem.value = undefined
+    } else if (done.value) done.value = undefined
+    else go()
+  } else if (page.value === '识别') {
+    if (savedCount.value || (!candidates.value.length && sourceStep.value === 'choose')) {
+      if (!pendingIndexes.value.length || confirm('结束核对？未保存的资料将被放弃。')) go()
+    } else if (candidates.value.length || (!inputText.value && !photos.value.length) ||
+               confirm('放弃尚未识别的内容？')) returnToSource()
+  } else if (configuring.value) {
+    if (!settingsForm.value || JSON.stringify(settingsForm.value.form) === JSON.stringify(prefs.value) ||
+        confirm('放弃尚未保存的设置？')) go('我的')
+  } else if (page.value === '导出' && selection.value) page.value = '选择字段'
+  else if (['导出', '选择字段', '密码安全检查'].includes(page.value)) go('我的')
+  else go()
+  return true
+}
+
 const count = (k: string) =>
   db.value!.items.filter((x) => tileFor(x, prefs.value) === k && !x.deleted_at && !x.archived_at).length
-const nativeStatus = ref('')
+const notifyOn = ref(false)
+const notificationsAllowed = ref(false)
+const nativeStatus = computed(() =>
+  notifyOn.value ? '已开启 · 按日程发送提醒' : notificationsAllowed.value ? '已关闭 · 日程仍保留' : '未授权 · 点按开启通知',
+)
+function toggleNotifications() {
+  if (!bridge || readOnly.value || busy.value) return
+  bridge.setNotifications(!notifyOn.value)
+}
 const state = (r: RecordItem) =>
   [
+    r.category === 'exchange' || r.category === 'wallet' ? labels[r.category] : '',
     r.data.status,
     r.data.platform,
     r.data.carrier,
@@ -624,6 +777,11 @@ const state = (r: RecordItem) =>
     rowLabel(r),
   ].find((s) => s && s !== r.title)
 watch([page, mode, () => Boolean(db.value)], () => window.scrollTo(0, 0), { flush: 'post' })
+function cancelSnapshot(event: MouseEvent) {
+  backupPass.value = check.value = error.value = ''
+  const panel = (event.currentTarget as HTMLElement).closest('details')
+  if (panel) panel.open = false
+}
 function switchMode() {
   reset()
   error.value = notice.value = ''
@@ -649,6 +807,7 @@ function review() {
   page.value = '导出'
 }
 function cancelAuth() {
+  bioPending.value = false
   access.cancel()
   auth.value = verifyPass.value = error.value = ''
   authAction = undefined
@@ -687,10 +846,14 @@ function copyField(id: string, value: string, sensitive = false) {
   else run(write)
 }
 function reset() {
+  stopScan()
+  scanReport.value = scanText.value = ''
+  conflicts.value = []
   dateDialog.value = undefined
   maker.value = false
   copied.value = ''
   clearTimeout(copyFeedback)
+  bioPending.value = false
   access.cancel()
   seedRepeat.value =
     pass.value =
@@ -704,38 +867,221 @@ function reset() {
   fromCloud.value = false
   file.value = undefined
   authAction = undefined
-  revealed.value = false
-  window.clearTimeout(relock)
+  concealed.value = false
 }
 function go(p = '资料') {
   clearImport()
+  resumeSettings.value = undefined
+  initialFields.value = []
   customName.value = ''
   pending.clear()
   reset()
   error.value = notice.value = ''
+  linkedPath.value = []
+  origin.value = undefined
   fromHealth.value = false
   fromAgenda.value = false
   page.value = p
   draft.value = undefined
+  borrowed.value = false
   selection.value = undefined
   rem.value = done.value = undefined
   current.value = ''
+  choosingType.value = false
   groupPanel.value = editGroup.value = false
   groupTarget.value = undefined
-  groupFilter.value = null
+  groupFilter.value = []
+  deleting.value = ''
   batch.value = false
   checked.value = []
   newGroup.value = renaming.value = tab.value = ''
-  query.value = filter.value = sub.value = ''
+  query.value = ''
   templateId.value = ''
   kind.value = undefined
   scope.value = '正常'
 }
+const scanReport = ref(''),
+  scanText = ref(''),
+  scanProgress = ref('')
+const conflicts = ref<Conflict[]>([])
+let scanJob: ScanJob | undefined
+function stopScan() {
+  scanJob?.stop()
+  scanJob = undefined
+  scanProgress.value = ''
+}
+function resolveScan(c: Conflict, replace: boolean) {
+  if (replace && draft.value) draft.value.data[c.key] = c.value
+  conflicts.value = conflicts.value.filter((v) => v !== c)
+}
+async function scan(file: File, keep: boolean) {
+  const id = epoch,
+    owner = draft.value
+  const job = (scanJob = new ScanJob(bridge, (message) => (scanProgress.value = message)))
+  try {
+    const text = await job.read(file)
+    ensure(id)
+    if (job !== scanJob || owner !== draft.value) return
+    const result = scanFields(text, owner?.category ?? hint.value, prefs.value.aliases)
+    if (owner) {
+      if (keep) await attachFile(file)
+      ensure(id)
+      const report = fillScan(owner, result)
+      conflicts.value = report.conflicts
+      scanText.value = text
+      scanReport.value = '已填入 ' + report.filled + ' 个字段，请对照原件核对。' + result.warnings.join(' ')
+    } else {
+      const c = candidate({ raw: result.raw }, result.kind, prefs.value, 0)
+      c.row.title = result.title
+      c.row.data = result.values
+      c.keys = Object.keys(result.values)
+      applyReminderDefaults(c.row, prefs.value)
+      c.warnings = [...result.warnings, '由本机识别，请对照原文核对。']
+      candidates.value = [c]
+      inputText.value = text
+      sourceStep.value = 'text'
+      window.scrollTo(0, 0)
+    }
+  } catch (e) {
+    if (e instanceof Error && !(e instanceof DOMException)) throw e
+    throw Error('当前文件无法识别，请换用图片、PDF 或文本')
+  } finally {
+    if (scanJob === job) stopScan()
+  }
+}
+function scanExisting(index: number) {
+  const r = draft.value
+  if (!r) return
+  const file = r.files[index]
+  run(async () => {
+    const encoded = pending.get(file.entry) ?? db.value?.files[file.entry]
+    if (!encoded) throw Error('附件无法读取')
+    await scan(new File([new Uint8Array(decode64(encoded))], file.file_name), false)
+  })
+}
+const dateForm = ref<{ timing: Timing }>()
+const removalForm = ref<{ plan: GroupRemoval }>()
+const settingsForm = ref<{ form: Preferences }>()
+const resumeSettings = ref<Preferences>()
+// Do not retain PIN prompts, revealed values, authentication callbacks, or live database objects.
+const viewRefs = {
+  deleting,
+  choosingType,
+  scanReport,
+  scanText,
+  conflicts,
+  page,
+  kind,
+  scope,
+  query,
+  current,
+  draft,
+  selection,
+  rem,
+  done,
+  when,
+  templateId,
+  groupFilter,
+  editGroup,
+  newGroup,
+  renaming,
+  tab,
+  groupPanel,
+  groupTarget,
+  showOptional,
+  initialFields,
+  customName,
+  customKind,
+  seedRepeat,
+  borrowed,
+  fromAgenda,
+  fromHealth,
+  linkedPath,
+  draftDirty,
+  reminderDirty,
+  origin,
+  inputText,
+  photos,
+  sourceStep,
+  candidates,
+  invalidRow,
+  hint,
+  batch,
+  checked,
+}
+function checkpoint() {
+  return {
+    values: Object.fromEntries(Object.entries(viewRefs).map(([k, v]) => [k, v.value])),
+    files: [...pending.entries()],
+    scroll: window.scrollY,
+    inner: document.querySelector('main.home > section')?.scrollTop || 0,
+    expanded: Array.from(document.querySelectorAll('main details'), (x) => (x as HTMLDetailsElement).open),
+    prefs: settingsForm.value?.form,
+    removal: removalForm.value?.plan,
+    dates: dateDialog.value
+      ? {
+          choices: dateDialog.value.choices,
+          configure: dateDialog.value.configure,
+          batch: dateDialog.value.batch,
+          timing: dateForm.value?.timing ?? dateDialog.value.defaults,
+        }
+      : undefined,
+  }
+}
+async function resume(point: ReturnType<typeof checkpoint>) {
+  for (const [k, v] of Object.entries(viewRefs)) v.value = point.values[k] as never
+  for (const [k, v] of point.files) pending.set(k, v)
+  resumeSettings.value = point.prefs
+  await nextTick()
+  if (!db.value) return
+  checked.value = point.values.checked as string[]
+  document
+    .querySelectorAll<HTMLDetailsElement>('main details')
+    .forEach((e, i) => (e.open = !!point.expanded[i]))
+  const home = document.querySelector('main.home > section')
+  if (home) home.scrollTop = point.inner
+  window.scrollTo(0, point.scroll)
+  if (point.removal && removalForm.value) Object.assign(removalForm.value.plan, point.removal)
+  if (point.dates) {
+    const old = point.dates
+    const first = old.choices[0]?.item
+    if (!first) return
+    const version = epoch
+    try {
+      if (old.configure) configureDates(first, true)
+      else if (draft.value) await change(draft.value, false, true)
+      else if (page.value === '识别') {
+        const index = candidates.value.findIndex((c) => c?.row.key === first)
+        if (index >= 0) await prepareCandidates(old.batch ? undefined : index, true)
+      }
+      ensure(version)
+      if (dateDialog.value) {
+        for (const option of dateDialog.value.choices) {
+          const previous = old.choices.find(
+            (x) => x.item === option.item && x.option.field === option.option.field,
+          )
+          if (previous) {
+            option.checked = previous.checked
+            option.annual = previous.annual
+          }
+        }
+        dateDialog.value.defaults = old.timing
+        await nextTick()
+        if (dateForm.value) Object.assign(dateForm.value.timing, old.timing)
+      }
+    } catch {
+      if (version === epoch) notice.value = '已保留填写内容，请重新选择提醒。'
+    }
+  }
+}
 function lock(keepEncryptedDownload = false) {
+  if (db.value && session && snap.value && !readOnly.value)
+    suspendView(session.key, snap.value.body.iv, checkpoint())
   shared.value = false
   bridge?.discardText?.()
   const pendingDownload = keepEncryptedDownload && !db.value && fromCloud.value ? file.value : undefined
   access.reset()
+  refreshDataLock()
   epoch++
   readerProof = undefined
   pending.clear()
@@ -751,10 +1097,6 @@ function lock(keepEncryptedDownload = false) {
     fromCloud.value = true
     mode.value = '打开资料包'
   }
-}
-function active() {
-  window.clearTimeout(timer)
-  if (db.value) timer = window.setTimeout(lock, prefs.value.idleMinutes * 60000)
 }
 function ensure(id: number) {
   if (id !== epoch) throw Error('资料库已锁定')
@@ -774,13 +1116,15 @@ async function run(fn: () => Promise<void>) {
 }
 function updateNotifications() {
   pluginReady.value = Boolean(bridge?.hasHelper?.())
+  helperUpdate.value = Boolean(bridge?.helperUpdateAvailable?.())
   if (!bridge || !db.value || readOnly.value) return
   const dates = reminderTimes(schedule.value)
   bridge.schedule(JSON.stringify(dates))
-  nativeStatus.value = bridge.notifications() ? '已允许本地通知' : '尚未允许通知'
+  notificationsAllowed.value = bridge.notifications()
+  notifyOn.value = notificationsAllowed.value && bridge.notificationsEnabled()
 }
 function receiveCloud() {
-  if (!ready.value || busy.value || db.value) return
+  if (!ready.value || busy.value || db.value || !pluginReady.value) return
   const size = bridge?.recoverySize?.()
   if (!size) return
   run(async () => {
@@ -888,11 +1232,15 @@ async function enter(raw: Uint8Array) {
   const id = epoch,
     opened = await unlock(snap.value!, raw)
   ensure(id)
-  access.verified()
+  const point = await takeView<ReturnType<typeof checkpoint>>(opened.session.key, snap.value!.body.iv).catch(
+    () => undefined,
+  )
+  ensure(id)
   session = opened.session
   db.value = opened.db
   go()
-  active()
+  if (point) await resume(point)
+  ensure(id)
   updateNotifications()
   receiveText()
 }
@@ -918,7 +1266,6 @@ async function start() {
       readOnly.value = true
       db.value = result.db
       go()
-      active()
       notice.value = '只读查看，锁定后退出'
       return
     }
@@ -937,22 +1284,22 @@ async function start() {
   ensure(id)
   session = newSession
   await save(next)
-  access.verified()
   go()
-  active()
   receiveText()
 }
 function ask(label: string, action: () => void | Promise<void>, fresh = false) {
   if (busy.value || auth.value) return
-  if (!fresh && !readOnly.value && session && access.recent()) {
+  if (!fresh && access.recent()) {
     return run(async () => {
       await action()
     })
   }
   access.cancel()
+  freshAuth = fresh
   authAction = action
   auth.value = label
   error.value = verifyPass.value = ''
+  requestBio()
 }
 let readerProof: Session['header'] | undefined
 async function verify() {
@@ -965,13 +1312,14 @@ async function verify() {
   await authorized(action)
 }
 async function authorized(action: typeof authAction) {
-  if (!readOnly.value) access.verified()
+  if (!freshAuth) grantDataAccess()
   auth.value = verifyPass.value = ''
   authAction = undefined
   await action?.()
 }
 async function acceptBio(value: string, request: number) {
-  if (!access.consume(request) || readOnly.value || !bioEnabled.value) return
+  if (!bioPending.value || !access.consume(request) || readOnly.value || !bioEnabled.value) return
+  bioPending.value = false
   const raw = decode64(value)
   try {
     if (!db.value && mode.value === '登录' && snap.value) {
@@ -985,16 +1333,62 @@ async function acceptBio(value: string, request: number) {
     raw.fill(0)
   }
 }
-function show(r: RecordItem) {
+function rememberOrigin() {
+  if (page.value !== '列表' && page.value !== '资料') return
+  origin.value = {
+    page: page.value,
+    title:
+      page.value === '资料'
+        ? '返回搜索结果'
+        : template.value?.name || (kind.value ? tileName(kind.value, prefs.value) : scope.value),
+    scroll: window.scrollY,
+  }
+}
+async function returnToResults(row: RecordItem) {
+  const saved = origin.value
+  if (!saved) return openTile(tileFor(row, prefs.value))
+  // show() and edit() keep the query, category and selected groups alive.
+  pending.clear()
+  reset()
+  linkedPath.value = []
+  origin.value = undefined
+  current.value = ''
+  draft.value = undefined
+  newGroup.value = ''
+  editGroup.value = borrowed.value = false
+  groupTarget.value = undefined
+  notice.value = error.value = ''
+  page.value = saved.page
+  await nextTick()
+  window.scrollTo(0, saved.scroll)
+}
+function backFromDetail() {
+  if (auth.value || groupPanel.value || dateDialog.value || maker.value || busy.value) return false
+  if (page.value !== '详情' || !selected.value) return false
+  const previous = linkedPath.value.pop()
+  const parent = previous && lookup.value.get(previous.key)
+  if (previous && parent) {
+    show(parent, false)
+    void nextTick(() => window.scrollTo(0, previous.scroll))
+  } else if (fromAgenda.value) go('提醒')
+  else if (fromHealth.value) inspectPasswords()
+  else void returnToResults(selected.value)
+  return true
+}
+function show(r: RecordItem, autoReveal = true) {
+  rememberOrigin()
   if (page.value === '提醒') fromAgenda.value = true
   if (page.value === '密码安全检查') fromHealth.value = true
   notice.value = ''
   pending.clear()
   reset()
   current.value = r.key
+  refreshDataLock()
   draft.value = undefined
   page.value = '详情'
   window.scrollTo(0, 0)
+  if (autoReveal && !busy.value && !dataOpen.value && r.category === 'account' && !r.data.username && r.data.password)
+    reveal()
 }
 function list(k?: Kind, s = '正常') {
   go('列表')
@@ -1016,16 +1410,23 @@ function addField(row: RecordItem) {
   customKind.value = 'text'
 }
 function edit(row: RecordItem) {
+  rememberOrigin()
   pending.clear()
   const begin = () => {
+    borrowed.value = false
     seedRepeat.value = customName.value = ''
     draft.value = selected.value ? clone(row) : applyReminderDefaults(clone(row), prefs.value)
     showOptional.value = false
     newGroup.value = ''
     editGroup.value = false
-    draft.value.group = selected.value ? groupOf(row, db.value!.tabs) : groupFilter.value || ''
+    draft.value.group = selected.value
+      ? groupOf(row, db.value!.tabs)
+      : groupFilter.value.length === 1
+        ? groupFilter.value[0]
+        : ''
     initialFields.value = shownFields.value.map((f) => f.key)
-    revealed.value = false
+    concealed.value = false
+    draftDirty.value = false
     page.value = '编辑'
   }
   if (selected.value && protectedRow(row)) ask('编辑敏感资料', begin)
@@ -1033,13 +1434,11 @@ function edit(row: RecordItem) {
 }
 function reveal() {
   if (revealed.value) {
-    revealed.value = false
+    concealed.value = true
     return
   }
-  ask('显示 ' + prefs.value.revealSeconds + ' 秒', () => {
-    window.clearTimeout(relock)
-    revealed.value = true
-    relock = window.setTimeout(() => (revealed.value = false), prefs.value.revealSeconds * 1000)
+  ask('解锁敏感资料', () => {
+    concealed.value = false
   })
 }
 const pending = new Map<string, string>()
@@ -1048,6 +1447,9 @@ async function attach(e: Event) {
     f = el.files?.[0]
   el.value = ''
   if (!f) return
+  await attachFile(f)
+}
+async function attachFile(f: File) {
   const r = draft.value!,
     id = epoch
   if (!f.size || f.size > 10 * 1024 * 1024 || r.files.length >= 9)
@@ -1056,11 +1458,12 @@ async function attach(e: Event) {
     entry = 'files/' + crypto.randomUUID() + '.gcm'
   const sha256 = await digest(bytes)
   ensure(id)
+  if (draft.value !== r) return
   pending.set(entry, encode64(bytes))
   bytes.fill(0)
   r.files.push({ entry, file_name: f.name, content_type: 'application/octet-stream', size: f.size, sha256 })
 }
-async function change(row: RecordItem, remove = false) {
+async function change(row: RecordItem, remove = false, resuming = false) {
   const next = clone(db.value!),
     r = clone(row)
   if (page.value === '编辑' && editGroup.value) {
@@ -1091,9 +1494,12 @@ async function change(row: RecordItem, remove = false) {
   const commit = async () => {
     await save(next)
     pending.clear()
-    if (remove || r.archived_at || r.deleted_at) go()
-    else show(r)
+    if (remove || r.archived_at || r.deleted_at) {
+      if (origin.value) await returnToResults(r)
+      else go()
+    } else show(r)
   }
+  if (resuming && (remove || (index >= 0 && !firstDates) || !dateOptions(r).length)) return
   if (!remove && (index < 0 || firstDates)) await offerDates([r], false, false, commit)
   else await commit()
 }
@@ -1202,15 +1608,27 @@ function finishTask() {
   })
 }
 onMounted(() => {
-  watch(
-    () => prefs.value.idleMinutes,
-    (n) => bridge?.pickerTimeout?.(n),
-    { immediate: true },
-  )
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && !bridge) lock()
-  })
-  for (const name of ['pointerdown', 'keydown', 'input']) document.addEventListener(name, active)
+  // Android counts sleep with elapsedRealtime. Standalone browser previews use the same deadline.
+  if (!bridge) {
+    const background = authorization()
+    let timer = 0
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(timer)
+      if (document.hidden) {
+        background.verified()
+        timer = window.setTimeout(() => lock(), 300000)
+      } else {
+        if (!background.recent()) lock()
+        refreshDataLock()
+      }
+    })
+  }
+  ;(window as any).resumeVault = (returning = false) => {
+    refreshDataLock()
+    if (returning && !db.value && !error.value && !pass.value) requestBio()
+  }
+  ;(window as any).navigateBack = navigateBack
+  ;(window as any).bioFallback = bioFallback
   ;(window as any).refreshPermission = () => {
     updateNotifications()
     receiveCloud()
@@ -1226,6 +1644,7 @@ onMounted(() => {
     bridge?.pageReady?.()
     receiveCloud()
     receiveText()
+    requestBio()
   })
 })
 </script>
@@ -1247,12 +1666,12 @@ onMounted(() => {
         v-if="sourceStep === 'choose' || savedCount"
         :disabled="busy"
         class="icon-button"
-        @click="go()"
+        @click="navigateBack"
         aria-label="关闭"
       >
         <VaultIcon name="close" />
       </button>
-      <button v-else :disabled="busy" class="icon-button" @click="returnToSource" aria-label="返回">
+      <button v-else :disabled="busy" class="icon-button" @click="navigateBack" aria-label="返回">
         <VaultIcon name="back" />
       </button>
       <h1>{{ candidates.length ? '核对信息' : '一键信息新增' }}</h1>
@@ -1273,7 +1692,8 @@ onMounted(() => {
       {{ error }}
     </p>
     <p v-if="notice && !reviewed" class="notice">{{ notice }}</p>
-    <section v-if="!db && ready" class="welcome">
+    <p v-if="bioPending" class="notice" role="status">等待系统验证身份…</p>
+    <section v-if="!db && ready && !bioPending" class="welcome">
       <p v-if="shared" class="notice">已收到文字，解锁后直接核对。未保存的内容将明文显示。</p>
       <h1>
         {{
@@ -1311,38 +1731,40 @@ onMounted(() => {
           ><label>确认主密码<input type="password" v-model="again" /></label
         ></template>
         <p v-if="notice && reviewed" class="notice" role="status">{{ notice }}</p>
-        <button class="primary" :disabled="busy">
-          {{
-            busy
-              ? '请稍候…'
-              : mode !== '登录'
-                ? reviewed && reviewed === file
-                  ? '确认恢复到本机'
-                  : fromCloud
-                    ? snap
-                      ? '解密并只读查看'
-                      : '验证备份口令'
-                    : '打开'
-                : snap
-                  ? '解锁'
-                  : '创建资料库'
-          }}
-        </button>
+        <div :class="{ 'split-actions': mode !== '登录' || (bioEnabled && snap), 'equal-actions': mode === '登录' }">
+          <button v-if="mode !== '登录'" type="button" :disabled="busy" @click="switchMode">取消</button>
+          <button v-else-if="bioEnabled && snap" type="button" :disabled="busy" @click="requestBio">
+            生物识别解锁
+          </button>
+          <button class="primary" :disabled="busy">
+            {{
+              busy
+                ? '请稍候…'
+                : mode !== '登录'
+                  ? reviewed && reviewed === file
+                    ? '确认恢复到本机'
+                    : fromCloud
+                      ? snap
+                        ? '解密并只读查看'
+                        : '验证备份口令'
+                      : '打开'
+                  : snap
+                    ? '解锁'
+                    : '创建资料库'
+            }}
+          </button>
+        </div>
       </form>
-      <button v-if="bioEnabled && snap && mode === '登录'" @click="requestBio">生物识别解锁</button>
       <button
-        v-if="bridge && mode === '登录'"
+        v-if="bridge && pluginReady && mode === '登录'"
         class="cloud"
         :disabled="busy"
         @click="bridge.plugin('restore')"
       >
         从云端恢复
       </button>
-      <small v-if="bridge && mode === '登录' && !pluginReady" class="cloud-hint"
-        >需要安装内置备份助手，仅助手可联网。</small
-      >
-      <button class="alternate" :disabled="busy" @click="switchMode">
-        {{ mode === '登录' ? '从备份恢复或打开只读资料包' : '返回' }}
+      <button v-if="mode === '登录'" class="alternate" :disabled="busy" @click="switchMode">
+        从备份恢复或打开只读资料包
       </button>
     </section>
     <template v-if="db">
@@ -1367,7 +1789,7 @@ onMounted(() => {
             资料分类<small>共 {{ tiles.length }} 类</small>
           </h2>
           <div class="grid">
-            <button class="tile" v-for="k in tiles" :key="k" @click="openTile(k)">
+            <button class="tile" :class="{ combined: k === 'exchange' }" v-for="k in tiles" :key="k" @click="openTile(k)">
               <VaultIcon :name="k.startsWith('tpl-') ? 'file' : k" /><span
                 >{{ tileName(k, prefs) }}<small>{{ count(k) }} {{ units[k] || '条' }}</small></span
               >
@@ -1376,45 +1798,39 @@ onMounted(() => {
         </template>
       </section>
       <section v-if="page === '列表'">
-        <h1 class="section-title">
+        <div class="category-bar" :class="{ wide: kind === 'exchange' || kind === 'vps' || template }">
           <button aria-label="返回资料库" class="icon-button" @click="go()"><VaultIcon name="back" /></button>
-          <span>{{ template?.name || (kind ? labels[kind] : scope) }}</span>
-          <button
-            class="primary add"
-            v-if="kind && !readOnly && !batch"
-            @click="edit(template ? newFromTemplate(template) : item(kind))"
-          >
-            <VaultIcon name="plus" />新增
-          </button>
-        </h1>
+          <h1 :title="template?.name">{{ template?.name || (kind ? tileName(kind, prefs) : scope) }}</h1>
+          <div v-if="kind && !readOnly && !batch" class="category-actions" role="group" aria-label="分类操作">
+            <button @click="addRecord(kind)">新增资料</button>
+            <button @click="openGroups()">新增分组</button>
+            <button :disabled="!rows.length" @click="batch = true">批量移动</button>
+          </div>
+        </div>
         <div class="search">
           <VaultIcon name="find" /><input type="search" v-model="query" placeholder="搜索本分类" />
         </div>
-        <div v-if="kind && !readOnly" class="strip chips">
-          <button :class="{ sel: groupFilter === null }" @click="groupFilter = null">全部</button>
-          <button v-if="!batch" class="group-tool" @click="openGroups()">
-            <VaultIcon name="plus" />分组
-          </button>
-          <button v-if="!batch && rows.length" class="group-tool" @click="batch = true">批量移动</button>
-          <button
-            v-for="g in [...groupNames, '']"
-            :class="{ sel: groupFilter === g }"
-            @click="groupFilter = g"
-          >
-            {{ g || '未分组' }}
-          </button>
-        </div>
-        <div v-if="filters.length" class="strip chips">
-          <button :class="{ sel: !filter }" @click="filter = ''">全部卡片</button>
-          <button v-for="f in filters" :class="{ sel: f === filter }" @click="filter = f">{{ f }}</button>
-        </div>
-        <select v-if="kind === 'account' || kind === 'card'" v-model="sub" aria-label="使用方式或状态">
-          <option value="">{{ kind === 'card' ? '不限状态' : '不限状态和渠道' }}</option>
-          <option v-for="s in filterOptions(kind)" :key="s">
-            {{ s }}
-          </option>
-        </select>
+        <GroupStrip
+          v-if="kind"
+          :names="groupNames"
+          :picked="groupFilter"
+          :editable="!readOnly && !batch"
+          @toggle="toggleGroup"
+          @manage="manageGroup"
+        />
       </section>
+      <div v-if="choosingType" class="mask" @click.self="choosingType = false" @keydown.esc="choosingType = false">
+        <section class="panel type-choice" role="dialog" aria-modal="true" aria-label="选择资料类型">
+          <h2>新增哪种资料？</h2>
+          <button class="entry" @click="chooseRecord('exchange')">
+            <VaultIcon name="exchange" /><span>交易所账号</span><VaultIcon name="arr" />
+          </button>
+          <button class="entry" @click="chooseRecord('wallet')">
+            <VaultIcon name="wallet" /><span>钱包</span><VaultIcon name="arr" />
+          </button>
+          <button class="link" @click="choosingType = false">取消</button>
+        </section>
+      </div>
       <section v-if="page === '列表' || (page === '资料' && query)">
         <div v-if="batch" class="batch-bar">
           <button class="link" @click="cancelBatch">取消</button>
@@ -1445,10 +1861,10 @@ onMounted(() => {
         </button>
         <div v-if="!rows.length" class="empty">
           <Mascot pose="check" /><strong>{{
-            query || filter || sub || groupFilter !== null ? '暂无匹配资料' : '这里还没有资料'
+            query || groupFilter.length ? '暂无匹配资料' : '这里还没有资料'
           }}</strong>
           <small v-if="kind && !readOnly">{{
-            query || sub ? '试试更换关键词或筛选条件' : '点击右上角「新增」保存第一条'
+            query || groupFilter.length ? '试试更换关键词或取消分组选择' : '点击上方「新增资料」保存第一条'
           }}</small>
         </div>
       </section>
@@ -1456,6 +1872,13 @@ onMounted(() => {
         <template v-if="!candidates.length && sourceStep === 'choose'">
           <div class="greeting"><strong>选个来源，我帮你整理！</strong><Mascot pose="jump" /></div>
           <h2>从哪里新增？</h2>
+          <ScanControls
+            quick
+            :busy="busy"
+            :progress="scanProgress"
+            @scan="(f) => run(() => scan(f, false))"
+            @stop="stopScan"
+          />
           <div class="sources">
             <button @click="chooseNotes">
               <VaultIcon name="note" /><span>本机笔记分享<small>解锁笔记，选中文字或分享给安心匣</small></span
@@ -1469,7 +1892,7 @@ onMounted(() => {
               hidden
               ref="filePicker"
               type="file"
-              accept=".txt,.md,.csv,.tsv,.docx,.html,.htm"
+              accept=".txt,.md,.csv,.tsv,.docx,.html,.htm,.pdf,.png,.jpg,.jpeg,.webp"
               @change="run(() => importText($event))"
             />
             <button @click="sourceStep = 'text'">
@@ -1518,8 +1941,10 @@ onMounted(() => {
         <template v-else>
           <div v-if="savedCount === candidates.length" class="panel">
             <h2>已加密保存 {{ savedCount }} 条资料</h2>
-            <button class="primary" @click="go()">完成</button>
-            <button @click="go('识别')">继续新增</button>
+            <div class="split-actions equal-actions">
+              <button @click="go('识别')">继续新增</button>
+              <button class="primary" @click="go()">完成</button>
+            </div>
           </div>
           <template v-else>
             <div class="bulk-bar">
@@ -1529,10 +1954,15 @@ onMounted(() => {
                   {{ candidates.length - savedCount - pendingIndexes.length }}</small
                 >
               </div>
-              <button v-if="pendingIndexes.length" class="primary" :disabled="busy" @click="saveCandidates()">
-                {{ busy ? '保存中…' : '一键确认（' + pendingIndexes.length + '）' }}
-              </button>
-              <button v-else class="primary" :disabled="busy" @click="go()">完成</button>
+              <div class="split-actions">
+                <button :disabled="busy" @click="savedCount ? navigateBack() : returnToSource()">
+                  {{ savedCount ? '结束核对' : '修改原文' }}
+                </button>
+                <button v-if="pendingIndexes.length" class="primary" :disabled="busy" @click="saveCandidates()">
+                  {{ busy ? '保存中…' : '一键确认（' + pendingIndexes.length + '）' }}
+                </button>
+                <button v-else class="primary" :disabled="busy" @click="go()">完成</button>
+              </div>
             </div>
             <small class="review-hint">可直接修改。确认即加密保存，跳过的资料不会写入。</small>
 
@@ -1559,26 +1989,42 @@ onMounted(() => {
                 </div>
               </template>
             </div>
-            <button v-if="!savedCount" :disabled="busy" @click="returnToSource">修改原文</button>
-            <button v-else-if="pendingIndexes.length" :disabled="busy" @click="go()">
-              结束并放弃未保存的内容
-            </button>
           </template>
         </template>
       </section>
-      <section class="editor" v-if="page === '编辑' && draft">
-        <button
-          class="link cancel"
-          :disabled="busy"
-          @click="selected ? show(selected) : openTile(tileFor(draft, prefs))"
-        >
-          取消
-        </button>
+      <section v-if="pausedEditor" class="panel">
+        <h2>资料已锁定</h2>
+        <p>已保留你填写的内容，解锁后可以继续编辑。</p>
+        <div class="split-actions">
+          <button @click="leaveEditor">放弃编辑</button>
+          <button class="primary" @click="resumeEditor">解锁资料</button>
+        </div>
+      </section>
+      <section class="editor" v-if="page === '编辑' && draft" v-show="!pausedEditor" :inert="pausedEditor">
         <h1><VaultIcon :name="draft.category" />{{ selected ? '编辑' : '新增' }}{{ rowLabel(draft) }}</h1>
         <p v-if="draft.category === 'wallet'" class="warn">
           助记词可以控制资产。请确保无人旁观，使用可信输入法，勿截图或复制。请另存离线副本，应用不会验证词序或联网查余额。
         </p>
         <form autocomplete="off" @submit.prevent="run(() => change(draft!))">
+          <template v-if="draft.category !== 'wallet'">
+            <ScanControls
+              :busy="busy"
+              :progress="scanProgress"
+              @scan="(f, keep) => run(() => scan(f, keep))"
+              @stop="stopScan"
+            />
+            <p v-if="scanReport" role="status" class="notice">{{ scanReport }}</p>
+            <details v-if="scanText">
+              <summary>查看识别原文</summary>
+              <div class="scan-text">{{ scanText }}</div>
+            </details>
+            <div v-for="c in conflicts" :key="c.key" class="scan-conflict">
+              <strong>{{ c.label }}有不同结果</strong>
+              <p>{{ c.value }}</p>
+              <button type="button" class="link" @click="resolveScan(c, false)">保留原值</button>
+              <button type="button" class="link" @click="resolveScan(c, true)">采用识别值</button>
+            </div>
+          </template>
           <label
             >资料名称<input
               v-model="draft.title"
@@ -1589,7 +2035,7 @@ onMounted(() => {
           <div class="group-line">
             <label v-if="!editGroup"
               >所属分组<select v-model="draft.group">
-                <option value="">未分组</option>
+                <option value="">默认分组</option>
                 <option v-for="g in groupsFor(db, groupScope(draft))">{{ g }}</option>
               </select></label
             >
@@ -1670,7 +2116,7 @@ onMounted(() => {
               :placeholder="f.placeholder"
             />
 
-            <template v-if="f.key === 'password' && draft.data.usage !== '设备 / 门锁'">
+            <template v-if="f.key === 'password' && activeLogin(draft)">
               <small v-if="draft.pendingPassword">{{
                 selected?.pendingPassword
                   ? '请在资料详情处理待确认的新密码'
@@ -1783,19 +2229,35 @@ onMounted(() => {
             }}<input type="file" @change="run(() => attach($event))"
           /></label>
           <div v-for="(f, i) in draft.files" class="row">
-            {{ f.file_name }}<button type="button" @click="draft.files.splice(i, 1)">移除</button>
+            <span>{{ f.file_name }}</span>
+            <button
+              v-if="/\.(jpe?g|png|webp|heic|bmp|pdf|docx|txt|html?)$/i.test(f.file_name)"
+              type="button"
+              :disabled="busy"
+              @click="scanExisting(i)"
+            >
+              识别
+            </button>
+            <button type="button" :disabled="busy" @click="draft.files.splice(i, 1)">移除</button>
           </div>
-          <button class="primary confirm" :disabled="busy">
-            <VaultIcon name="yes" />
-            加密保存
-          </button>
+          <div class="edit-actions split-actions">
+            <button
+              type="button"
+              :disabled="busy"
+              @click="leaveEditor"
+            >
+              取消
+            </button>
+            <button class="primary" :disabled="busy"><VaultIcon name="yes" />加密保存</button>
+          </div>
         </form>
       </section>
       <section class="detail" v-if="page === '详情' && selected">
-        <button v-if="fromAgenda" class="link" @click="go('提醒')">‹ 返回提醒日程</button>
+        <button v-if="linkedPath.length" class="link" @click="backFromDetail">‹ 返回上一条资料</button>
+        <button v-else-if="fromAgenda" class="link" @click="go('提醒')">‹ 返回提醒日程</button>
         <button v-else-if="fromHealth" class="link" @click="inspectPasswords">‹ 返回密码安全检查</button>
-        <button v-else class="link" @click="openTile(tileFor(selected, prefs))">
-          ‹ {{ rowLabel(selected) }}
+        <button v-else class="link" @click="backFromDetail">
+          ‹ {{ origin?.title || tileName(tileFor(selected, prefs), prefs) }}
         </button>
         <h1 class="section-title">
           <VaultIcon :name="selected.category" /><span>{{ selected.title }}</span
@@ -1807,7 +2269,7 @@ onMounted(() => {
           <button class="primary" v-if="!readOnly" @click="edit(selected)">编辑</button>
         </h1>
         <button class="entry" v-if="!readOnly" @click="openGroups(selected)">
-          <span>分组 · {{ groupOf(selected, db.tabs) || '未分组' }}</span
+          <span>分组 · {{ groupOf(selected, db.tabs) || '默认分组' }}</span
           ><span class="link">移动分组</span>
         </button>
         <div class="login-card" v-if="!readOnly && loginType(selected) && activeLogin(selected)">
@@ -1825,9 +2287,9 @@ onMounted(() => {
             <button class="primary" @click="copyField('pending', selected.pendingPassword, true)">
               {{ copied === 'pending' ? '已复制' : '复制新密码' }}
             </button>
-            <div class="login-actions">
-              <button class="link" @click="resolvePending(false)">放弃新密码</button
-              ><button @click="resolvePending(true)">已改密，替换原密码</button>
+            <div class="split-actions">
+              <button @click="resolvePending(false)">放弃新密码</button
+              ><button class="primary" @click="resolvePending(true)">确认替换密码</button>
             </div>
           </template>
           <button v-else class="link" @click="startMaker">随机生成强密码</button>
@@ -1846,7 +2308,7 @@ onMounted(() => {
         </button>
         <button class="more-fields" v-if="protectedRow(selected)" @click="reveal">
           <VaultIcon name="eye" />
-          {{ revealed ? '立即隐藏' : '验证后显示敏感信息' }}
+          {{ revealed ? '立即隐藏' : dataOpen ? '显示敏感信息' : '解锁查看敏感信息' }}
         </button>
         <small class="clipboard-hint">{{
           bridge
@@ -1864,7 +2326,7 @@ onMounted(() => {
                 !revealed && secret(selected.category, f.key) ? '••••••••' : selected.data[f.key]
               }}</span>
               <CopyButton
-                :label="f.label"
+                :label="displayField(selected.category, f, selected.data)"
                 :copied="copied === f.key"
                 @click="copyField(f.key, selected.data[f.key], secret(selected.category, f.key))"
               /></div
@@ -1937,7 +2399,7 @@ onMounted(() => {
         </p>
         <p v-if="selected.history.length">完成记录 {{ selected.history.join('、') }}</p>
         <h3 v-if="linked.length">关联资料</h3>
-        <button class="entry" v-for="x in linked" @click="show(x)">
+        <button class="entry" v-for="x in linked" @click="followLink(x)">
           {{ x.title
           }}<small
             >{{ selected.billingAddress === x.key ? '账单地址' : rowLabel(x)
@@ -1992,15 +2454,17 @@ onMounted(() => {
               {{ name }}
             </option>
           </select>
-          <button class="primary">保存提醒</button
-          ><button type="button" @click="rem = undefined">取消</button>
+          <div class="split-actions">
+            <button type="button" :disabled="busy" @click="rem = undefined">取消</button>
+            <button class="primary" :disabled="busy">保存提醒</button>
+          </div>
         </form>
         <div v-if="!schedule.length && !rem" class="empty">
           <Mascot pose="jump" /><strong>暂无待办</strong
           ><small>保存带日期的资料时可以设置提醒，也可以从资料详情随时补设。</small>
         </div>
-        <p v-if="bridge && schedule.length && nativeStatus === '尚未允许通知' && !readOnly" class="warn">
-          尚未允许本地通知<button class="link" @click="bridge.permission()">去开启</button>
+        <p v-if="bridge && schedule.length && !notifyOn && !readOnly" class="warn">
+          本地通知已关闭<button class="link" @click="toggleNotifications">开启通知</button>
         </p>
         <div class="panel" v-for="r in schedule" :key="r.key">
           <div class="date-title">
@@ -2028,14 +2492,16 @@ onMounted(() => {
               ><button @click="run(() => setReminder(r, true))">删除</button></template
             >
             <div v-if="done?.key === r.key">
-              <label>实际完成日期<input type="date" v-model="when" :max="today()" /></label
-              ><button @click="finishTask">确认完成</button>
+              <label>实际完成日期<input type="date" v-model="when" :max="today()" /></label>
+              <div class="split-actions">
+                <button :disabled="busy" @click="done = undefined">取消</button>
+                <button class="primary" :disabled="busy" @click="finishTask">确认完成</button>
+              </div>
             </div></template
           >
         </div>
       </section>
       <section v-if="page === '选择字段' && selection && !readOnly">
-        <button @click="go('我的')">‹ 返回</button>
         <h1>导出部分资料</h1>
         <p>
           勾选需要的字段，资料名称会随选中字段一起导出。钱包、账号密码、交易所、私密笔记、附件和关联资料均不包含在内。
@@ -2051,12 +2517,16 @@ onMounted(() => {
           </label>
         </div>
         <p v-if="!preview.length">暂时没有可导出字段，可先录入保单、银行卡或合同。</p>
-        <button v-else class="primary" @click="review">预览选择</button>
+        <div class="split-actions">
+          <button @click="go('我的')">取消</button>
+          <button class="primary" :disabled="!preview.length" @click="review">预览选择</button>
+        </div>
       </section>
       <PreferencesPanel
         v-if="configuring && !readOnly"
         :key="page"
-        :initial="prefs"
+        ref="settingsForm"
+        :initial="resumeSettings ?? prefs"
         :section="page"
         :busy="busy"
         :used="usedTemplates"
@@ -2064,16 +2534,20 @@ onMounted(() => {
         @cancel="go('我的')"
       />
       <PasswordHealth
-        v-if="page === '密码安全检查' && !readOnly"
+        v-if="page === '密码安全检查' && !readOnly && dataOpen"
         :db="db"
         @open="openById"
         @back="go('我的')"
       />
+      <section v-if="page === '密码安全检查' && !dataOpen" class="panel">
+        <button class="primary" @click="inspectPasswords">解锁查看密码安全检查</button>
+        <button @click="go('我的')">返回</button>
+      </section>
       <section class="profile" v-if="page === '我的'">
         <div class="profile-head">
           <Mascot pose="check" /><span
             ><strong>本地资料库</strong
-            ><small>{{ db.items.length }} 条资料 · 闲置 {{ prefs.idleMinutes }} 分钟锁定</small></span
+            ><small>{{ db.items.length }} 条资料 · 后台 5 分钟后锁定</small></span
           >
         </div>
         <h2>个性设置</h2>
@@ -2104,10 +2578,9 @@ onMounted(() => {
               >
               <i class="toggle"></i>
             </button>
-            <button @click="bridge.permission()">
-              <VaultIcon name="提醒" /><span
-                >本地通知<small>{{ nativeStatus }}</small></span
-              ><VaultIcon name="arr" />
+            <button type="button" role="switch" :aria-checked="notifyOn" aria-label="本地通知" :disabled="busy" @click="toggleNotifications">
+              <VaultIcon name="提醒" /><span>本地通知<small>{{ nativeStatus }}</small></span>
+              <i class="toggle"></i>
             </button>
           </div>
         </template>
@@ -2132,6 +2605,10 @@ onMounted(() => {
               ><VaultIcon name="arr" />
             </button>
             <template v-else>
+              <button v-if="helperUpdate" @click="bridge.plugin('install')">
+                <VaultIcon name="助手" /><span>更新备份助手<small>保留连接设置和同步计划</small></span>
+                <VaultIcon name="arr" />
+              </button>
               <button @click="bridge.plugin('backup')">
                 <VaultIcon name="助手" /><span>同步与备份<small>打开助手后会锁定资料库</small></span
                 ><VaultIcon name="arr" />
@@ -2152,14 +2629,20 @@ onMounted(() => {
               ><label>专用备份口令<input type="password" v-model="backupPass" /></label>
               <label>确认备份口令<input type="password" v-model="check" /></label
             ></template>
-            <button :disabled="busy" @click="weekly(!snap?.automation)">
-              {{ snap?.automation ? '停用自动快照' : '授权读取加密快照' }}
-            </button>
+            <div :class="{ 'split-actions': !snap?.automation }">
+              <button
+                v-if="!snap?.automation"
+                :disabled="busy"
+                @click="cancelSnapshot"
+              >取消</button>
+              <button :class="{ primary: !snap?.automation }" :disabled="busy" @click="weekly(!snap?.automation)">
+                {{ snap?.automation ? '停用自动快照' : '授权读取加密快照' }}
+              </button>
+            </div>
           </template>
         </details>
       </section>
       <section class="backup" v-if="page === '导出'">
-        <button class="link" @click="go('我的')">‹ 返回我的</button>
         <h1>{{ selection ? '只读资料包' : '个人完整备份' }}</h1>
         <button v-if="selection" @click="page = '选择字段'">‹ 修改选择</button>
         <template v-if="selection"
@@ -2182,7 +2665,10 @@ onMounted(() => {
           >独立口令（至少 12 位）<input type="password" autocomplete="new-password" v-model="backupPass"
         /></label>
         <label>再次输入<input type="password" autocomplete="new-password" v-model="check" /></label>
-        <button class="primary" :disabled="busy" @click="exportFile(selection)">生成并校验加密包</button>
+        <div class="split-actions">
+          <button :disabled="busy" @click="go('我的')">取消</button>
+          <button class="primary" :disabled="busy" @click="exportFile(selection)">生成并校验加密包</button>
+        </div>
       </section>
       <footer v-if="page !== '编辑' && page !== '识别' && !configuring">
         <button v-if="page === '资料' && !readOnly && !query" class="primary quick" @click="go('识别')">
@@ -2206,12 +2692,20 @@ onMounted(() => {
         </nav>
       </footer>
       <div class="mask" v-if="groupPanel" @click.self="groupPanel = false">
-        <form class="panel sheet" @submit.prevent="updateGroup(tab, renaming)">
+        <GroupDelete
+          ref="removalForm"
+          v-if="deleting"
+          :name="deleting"
+          :names="groupNames"
+          :items="groupItems"
+          :busy="busy"
+          :error="error"
+          @cancel="deleting = ''"
+          @remove="deleteGroup"
+        />
+        <form v-else class="panel sheet" @submit.prevent="updateGroup(tab, renaming)">
           <h2>
-            {{ batch ? '移动 ' + checked.length + ' 条资料' : groupTarget ? '移动分组' : '管理分组'
-            }}<button type="button" class="icon-button" aria-label="关闭" @click="groupPanel = false">
-              <VaultIcon name="close" />
-            </button>
+            {{ batch ? '移动 ' + checked.length + ' 条资料' : groupTarget ? '移动分组' : '管理分组' }}
           </h2>
           <div v-if="moving" class="choices">
             <button
@@ -2220,21 +2714,25 @@ onMounted(() => {
               :class="{ sel: groupTarget && g === groupOf(groupTarget, db.tabs) }"
               @click="updateGroup(g)"
             >
-              {{ g || '未分组' }}
+              {{ g || '默认分组' }}
             </button>
           </div>
-          <div class="group-line">
-            <label
-              >{{ renaming ? '修改名称' : '新建分组'
-              }}<input v-model="tab" placeholder="分组名称" required maxlength="40"
-            /></label>
-            <button class="link" :disabled="busy || !tab.trim()">
+          <p v-if="!renaming && groupNames.length >= groupLimit" class="warn">
+            分组已满，请先删除一个分组再新增。
+          </p>
+          <label v-else>
+            {{ renaming ? '修改名称' : '新建分组' }}
+            <input v-model="tab" placeholder="分组名称" required maxlength="40" />
+          </label>
+          <div :class="{ 'split-actions': renaming || groupNames.length < groupLimit }">
+            <button type="button" :disabled="busy" @click="groupPanel = false">取消</button>
+            <button v-if="renaming || groupNames.length < groupLimit" class="primary" :disabled="busy || !tab.trim()">
               {{ moving ? '新建并移动' : renaming ? '保存' : '新建' }}
             </button>
           </div>
           <p v-if="error" class="error">{{ error }}</p>
           <template v-if="!moving">
-            <small v-if="groupNames.length">移除分组会保留资料。</small>
+            <small v-if="groupNames.length">长按分组可改名或删除，每个分类最多 8 个。</small>
             <div v-for="(t, i) in groupNames" class="row">
               <strong>{{ t }}</strong>
               <button
@@ -2246,20 +2744,22 @@ onMounted(() => {
                 置顶
               </button>
               <button type="button" class="link" @click="renaming = tab = t">改名</button>
-              <button type="button" class="link danger" @click="updateGroup('', t)">移除</button>
+              <button type="button" class="link danger" @click="requestRemoval(t)">删除</button>
             </div>
           </template>
         </form>
       </div>
       <DatePrompt
+        ref="dateForm"
         v-if="dateDialog"
+        v-show="!pausedEditor"
         :options="dateDialog.choices"
         :defaults="dateDialog.defaults"
         :configure="dateDialog.configure"
         :batch="dateDialog.batch"
         :busy="busy"
         :error="error"
-        :notify="!bridge || nativeStatus !== '尚未允许通知'"
+        :notify="!bridge || notifyOn"
         @cancel="cancelDates"
         @submit="confirmDates"
       />
@@ -2273,10 +2773,11 @@ onMounted(() => {
         @apply="applyPassword"
         @copy="copyField('generated', $event, true)"
       />
-      <div v-if="auth" class="mask">
+      <div v-if="auth && !bioPending" class="mask">
         <form class="panel" @submit.prevent="run(verify)">
           <h2>{{ auth }}</h2>
-          <button v-if="canBio" class="primary" type="button" :disabled="busy" @click="requestBio">
+          <small v-if="!freshAuth">验证后 5 分钟内可查看和复制各条资料的敏感信息，切换应用期间也计时。</small>
+          <button v-if="canBio" class="link" type="button" :disabled="busy" @click="requestBio">
             生物识别验证
           </button>
           <label
@@ -2284,8 +2785,10 @@ onMounted(() => {
             }}<input type="password" required v-model="verifyPass" autocomplete="off"
           /></label>
           <p v-if="error" class="error">{{ error }}</p>
-          <button class="primary" :disabled="busy">验证并继续</button
-          ><button type="button" @click="cancelAuth">取消</button>
+          <div class="split-actions">
+            <button type="button" :disabled="busy" @click="cancelAuth">取消</button>
+            <button class="primary" :disabled="busy">验证并继续</button>
+          </div>
         </form>
       </div>
     </template>

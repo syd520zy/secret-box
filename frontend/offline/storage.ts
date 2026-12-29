@@ -13,6 +13,7 @@ import {
 import { validateCredentials } from './logins'
 import {
   validateGroups,
+  mergeWalletGroups,
   validateDateRules,
   labels,
   empty,
@@ -186,6 +187,7 @@ export async function restore(bytes: Uint8Array, password: string) {
 
 function prepareLoadedStore(db: Store) {
   validateGroups(db)
+  mergeWalletGroups(db)
   validateDateRules(db)
   validateCredentials(db)
   // 0.3.8 在历法字段保留了生日清单里的整段原文。仅拆分明确的月日与附注，不自动启用提醒。

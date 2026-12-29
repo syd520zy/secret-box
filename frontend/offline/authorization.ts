@@ -2,13 +2,16 @@
 export function authorization(clock = () => performance.now(), wall = () => Date.now()) {
   let verified: [number, number] | undefined
   let request = 0
-  const recent = () => {
-    if (!verified) return false
+  const remaining = () => {
+    if (!verified) return 0
     const elapsed = [clock() - verified[0], wall() - verified[1]]
-    return elapsed.every((ms) => ms >= 0 && ms < 300000)
+    if (elapsed.every((ms) => ms >= 0 && ms < 300000)) return 300000 - Math.max(...elapsed)
+    verified = undefined
+    return 0
   }
   return {
-    recent,
+    remaining,
+    recent: () => remaining() > 0,
     verified() {
       verified = [clock(), wall()]
       request++

@@ -62,9 +62,7 @@ function choose(event: Event) {
       <select :value="row.category" :disabled="entry.skipped" aria-label="调整分类" @change="choose">
         <option v-for="(label, k) in labels" :key="k" :value="k">{{ label }}</option>
       </select>
-      <button type="button" class="plain" @click="emit('skip')">
-        {{ entry.skipped ? '恢复' : '跳过' }}
-      </button>
+      <button v-if="entry.skipped" type="button" class="plain" @click="emit('skip')">恢复</button>
     </div>
     <template v-if="!entry.skipped">
       <p v-if="problem" class="warn" role="alert">{{ problem }}</p>
@@ -167,6 +165,7 @@ function choose(event: Event) {
         >
           {{ more ? '收起选填' : '补充字段' }}
         </button>
+        <button type="button" class="skip" @click="emit('skip')">跳过</button>
         <button type="button" class="one" @click="emit('save')">确认此条</button>
       </div>
     </template>
@@ -184,6 +183,15 @@ function choose(event: Event) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.row-actions {
+  align-items: stretch;
+}
+.row-actions button {
+  min-width: 0;
+  padding-inline: 6px;
+  margin-block: 4px;
+  font-size: clamp(13px, 4vw, 15px);
 }
 .row-head > span {
   font-weight: bold;
@@ -210,8 +218,10 @@ function choose(event: Event) {
   padding: 4px 6px;
   font-size: 14px;
 }
-.one {
+.skip {
   margin-left: auto;
+}
+.one {
   background: var(--pale);
   color: var(--link);
   border-color: #b9e8ff;

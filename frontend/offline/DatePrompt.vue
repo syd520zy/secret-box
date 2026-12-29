@@ -13,6 +13,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ cancel: []; submit: [timing: Timing | null] }>()
 const timing = ref({ ...props.defaults })
+defineExpose({timing})
 const selected = computed(() => props.options.filter((c) => c.checked))
 const all = computed(() => selected.value.length === props.options.length)
 function toggle() {
@@ -26,10 +27,7 @@ const canSave = computed(
 <template>
   <div class="mask date-mask" role="dialog" aria-modal="true" aria-labelledby="date-title">
     <form class="panel sheet date-prompt" @submit.prevent="canSave && emit('submit', timing)">
-      <h2 id="date-title">
-        {{ configure ? '日期提醒' : '要为日期设置提醒吗？'
-        }}<button class="link" type="button" :disabled="busy" @click="emit('cancel')">返回</button>
-      </h2>
+      <h2 id="date-title">{{ configure ? '日期提醒' : '要为日期设置提醒吗？' }}</h2>
       <div class="date-scroll">
         <small v-if="batch">同一批资料共 {{ options.length }} 个日期，只为选中的日期统一设置。</small>
         <small v-else-if="!configure">暂不设置也会保存资料，以后可在详情中补设。</small>
@@ -70,10 +68,11 @@ const canSave = computed(
             {{ n ? n + ' 天' : '当天' }}
           </button>
         </div>
-        <small v-if="!notify">系统通知尚未开启。保存后可在「提醒」中开启。</small>
+        <small v-if="!notify">本地通知已关闭，仍可保存日程。可在「我的」中开启通知。</small>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
       </div>
-      <div class="login-actions">
+      <div class="split-actions date-actions">
+        <button type="button" :disabled="busy" @click="emit('cancel')">取消</button>
         <button type="button" :disabled="busy" @click="emit('submit', null)">
           {{ configure ? '关闭提醒' : '暂不设置' }}</button
         ><button :disabled="busy || !canSave" class="primary">

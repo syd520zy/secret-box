@@ -189,13 +189,11 @@ test('Numeric phone fields from mobile controls round-trip through AXB as text',
   assert.equal(m.schedules(result.db)[0].advance_days, 0)
 })
 
-test('New vaults start neutral, existing user tabs survive backup and card filters only show their own options', async () => {
+test('New vaults start neutral and existing user groups survive backup', async () => {
   const db = m.empty()
   assert.deepEqual(db.tabs, [])
   db.tabs = ['Personal', 'Work']
   assert.deepEqual((await s.restore(await s.exportPackage(db, pass), pass)).db.tabs, db.tabs)
-  assert.deepEqual(m.filterOptions('card'), m.schema('card').find((f) => f.key === 'status').options)
-  assert.ok(m.filterOptions('account').includes('网站'))
 })
 test('Phone and VPS reminders accept configurable lead days and local time, including same-day', () => {
   for (const kind of ['phone', 'vps']) {

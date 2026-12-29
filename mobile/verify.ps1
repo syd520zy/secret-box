@@ -1,22 +1,25 @@
-param(
+﻿param(
  [string]$Tools="$env:ANDROID_HOME/build-tools/35.0.0",
- [string]$OutputDirectory="$PSScriptRoot/out/0.3.10",
+ [string]$OutputDirectory,
  [ValidateSet("test","release")][string]$Tag="test",
  [ValidatePattern('^emulator-[0-9]+$')][string]$Emulator,
- [string]$Adb="adb.exe"
+ [string]$Adb="adb.exe",
+ [switch]$CheckHelper
 )
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Get-VerifiedSigner([string]$path){
- $lines=& java.exe -jar "$Tools/lib/apksigner.jar" verify --print-certs $path
- if ($LASTEXITCODE) {throw "Invalid APK signature"}
- $info=@($lines | Where-Object {$_ -match 'certificate SHA-256 digest:'})
- if ($info.Count -ne 1) {throw "Expected one signer"}
- return $info[0]
-}
+. "$PSScriptRoot/android.ps1"
+$identity=Get-AnxinBuild $Tag
+if(!$OutputDirectory){$OutputDirectory=$identity.Output}
 $vault="$OutputDirectory/anxin-vault-$Tag.apk"
 $helper="$OutputDirectory/anxin-helper-$Tag.apk"
-if ((Get-VerifiedSigner $vault) -ne (Get-VerifiedSigner $helper)) {throw "Different APK signers"}
+$mainApk=Get-AnxinApk $vault $Tools
+$pluginApk=Get-AnxinApk $helper $Tools
+if ($mainApk.Package -ne $identity.Vault -or $pluginApk.Package -ne $identity.Helper -or
+    $mainApk.Code -ne $identity.Code -or $pluginApk.Code -ne $identity.Code -or
+    $mainApk.Version -ne $identity.Version -or $pluginApk.Version -ne $identity.Version){throw "Incorrect app IDs or version"}
+Write-Output "PASS: stable package IDs and matched versions"
+if ($mainApk.Signer -ne $pluginApk.Signer) {throw "Different APK signers"}
 $vaultTree=& "$Tools/aapt.exe" dump xmltree $vault AndroidManifest.xml
 if (!($vaultTree -match 'android.intent.action.PROCESS_TEXT') -or !($vaultTree -match 'android.intent.action.CREATE_NOTE') -or ($vaultTree -match 'com\.hihonor\.notepad')){throw "Check narrowly scoped note access"}
 if ($LASTEXITCODE -or !($vaultTree -match 'android:icon.*=@0x') -or !($vaultTree -match 'android.intent.action.SEND') -or ($vaultTree -match 'android:debuggable.*0xffffffff')){throw "Incorrect launcher or text sharing manifest"}
@@ -29,11 +32,14 @@ if ($LASTEXITCODE -or ($manifest -match 'INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL
 $other=& "$Tools/aapt.exe" dump permissions $helper
 if ($LASTEXITCODE -or !($other -match 'INTERNET') -or !($other -match 'READ_SNAPSHOT')) {throw "Incorrect helper permissions"}
 if (!($other -match 'android\.permission\.USE_BIOMETRIC')) {throw "Missing helper check-in permission"}
-if ($Tag -eq 'test' -and (!($manifest -match 'cn\.anxin\.local\.trial0310\.READ_SNAPSHOT') -or !($other -match 'cn\.anxin\.local\.trial0310\.READ_SNAPSHOT'))) {throw "Trial conflicts with previous release"}
+$permission=[regex]::Escape($identity.Vault + ".READ_SNAPSHOT")
+if (!($manifest -match $permission) -or !($other -match $permission)) {throw "Incorrect snapshot permission"}
 $tree=& "$Tools/aapt.exe" dump xmltree $helper AndroidManifest.xml
 if ($LASTEXITCODE -or !($tree -match 'courier.*\.recovered') -or !($tree -match '\.Recovery"')) {throw "Missing native restore entry points"}
 $archive=[IO.Compression.ZipFile]::OpenRead($vault)
 try {
+ foreach($asset in @("ocr.js","chi_sim.gz","eng.gz")){if($archive.GetEntry("assets/$asset").Length -lt 1000000){throw "Missing OCR asset $asset"}}
+ Write-Output "PASS: local OCR runtime and language files"
  $reader=[IO.StreamReader]::new($archive.GetEntry("assets/index.html").Open(),[Text.Encoding]::UTF8)
  try {$page=$reader.ReadToEnd()} finally {$reader.Dispose()}
  $entryLabel=-join ([char[]]@(0x4e00,0x952e,0x4fe1,0x606f,0x65b0,0x589e))
@@ -43,8 +49,8 @@ try {
    $caption=-join ($codes.Split(',')|ForEach-Object {[char][Convert]::ToInt32($_,16)})
    if(!$page.Contains($caption)){throw "Missing preference entry $codes"}
  }
- if(!$page.Contains('pickerTimeout')){throw "Missing file picker time limit"}
- Write-Output "PASS: offline preferences and picker time limit"
+ if(!$page.Contains('resumeVault') -or !$page.Contains('elapsedTime')){throw "Missing foreground lock refresh"}
+ Write-Output "PASS: offline preferences and independent lock refresh"
  $modules=[regex]::Matches($page,'(?s)<script type="module">(.+?)</script>')
  if($modules.Count -ne 1 -or $page -match '<script[^>]*\bsrc\s*=|<link[^>]*\bhref\s*=' -or
     !$page.Contains("connect-src 'none'") -or !$page.Contains('<style>') -or !$page.Contains('pageReady')){
@@ -62,11 +68,16 @@ try {
  } finally {$stream.Dispose()}
 } finally {$archive.Dispose()}
 Write-Output "PASS: same signer, embedded helper bytes, no network permission on vault"
+if ($Tag -eq 'test'){
+ & "$PSScriptRoot/tests/UpdateGuardTest.ps1" -Tools $Tools -OutputDirectory $OutputDirectory
+}
+if ($CheckHelper -and !$Emulator) {throw "CheckHelper requires -Emulator"}
 if ($Emulator) {
+ [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
  if ($Tag -ne 'test' -or (& $Adb -s $Emulator shell getprop ro.kernel.qemu) -ne '1') {
    throw "Startup smoke test requires a disposable Android emulator with the trial APK installed"
  }
- $package="cn.anxin.local.trial0310"
+ $package=$identity.Vault
  $status=& $Adb -s $Emulator shell am start -W -n "$package/.Vault"
  if ($LASTEXITCODE -or !($status -match 'Status: ok')) {throw "Vault did not launch"}
  # An empty WebView can also return Status: ok. Check the rendered form without logging its contents.
@@ -83,11 +94,39 @@ if ($Emulator) {
  }
  if (!$rendered){throw "Vault form did not render. Start on the create or unlock screen."}
  Write-Output "PASS: Android WebView rendered the offline vault form"
+ if ($CheckHelper) {
+   # Open through the vault so the signature permission is exercised. No credentials, no requests.
+   [xml]$tree=$ui.Substring(0,$ui.IndexOf('</hierarchy>')+12)
+   $entry=$tree.SelectSingleNode('//node[@text="从云端恢复"]')
+   if (!$entry -or $entry.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$'){
+     throw "Install the paired helper and start on the vault's first-run or lock screen"
+   }
+   $x=[int](([int]$Matches[1]+[int]$Matches[3])/2)
+   $y=[int](([int]$Matches[2]+[int]$Matches[4])/2)
+   & $Adb -s $Emulator shell input tap $x $y
+   Start-Sleep -Milliseconds 900
+   $ui=(& $Adb -s $Emulator exec-out uiautomator dump /dev/tty) -join ""
+   if (!$ui.Contains('package="' + $identity.Helper + '"') -or !$ui.Contains('text="查看备份版本"') -or
+       !$ui.Contains('text="取消"') -or !$ui.Contains('password="true"')){
+     throw "Helper recovery form did not render"
+   }
+   & $Adb -s $Emulator shell input keyevent 4
+   Start-Sleep -Milliseconds 800
+   $ui=(& $Adb -s $Emulator exec-out uiautomator dump /dev/tty) -join ""
+   if (!$ui.Contains('package="' + $package + '"') -or !$ui.Contains('password="true"')){
+     throw "Helper did not return to the vault form"
+   }
+   Write-Output "PASS: paired helper rendered recovery and returned to vault"
+ }
 }
 $classes=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("ax-timing-"+[guid]::NewGuid()))
 try {
- & javac.exe -encoding UTF-8 -d $classes.FullName "$PSScriptRoot/vault/ClipboardLease.java" "$PSScriptRoot/tests/ClipboardLeaseTest.java" "$PSScriptRoot/helper/Timing.java" "$PSScriptRoot/tests/TimingTest.java" "$PSScriptRoot/helper/RecoveryClient.java" "$PSScriptRoot/tests/RecoveryTest.java"
+ & javac.exe -encoding UTF-8 -d $classes.FullName "$PSScriptRoot/vault/BiometricAttempts.java" "$PSScriptRoot/tests/BiometricAttemptsTest.java" "$PSScriptRoot/vault/BackgroundLock.java" "$PSScriptRoot/tests/BackgroundLockTest.java" "$PSScriptRoot/vault/ClipboardLease.java" "$PSScriptRoot/tests/ClipboardLeaseTest.java" "$PSScriptRoot/helper/Timing.java" "$PSScriptRoot/tests/TimingTest.java" "$PSScriptRoot/helper/RecoveryClient.java" "$PSScriptRoot/tests/RecoveryTest.java"
  if ($LASTEXITCODE){throw "Compilation failed"}
+ & java.exe -cp $classes.FullName cn.anxin.local.BiometricAttemptsTest
+ if ($LASTEXITCODE){throw "Biometric fallback check failed"}
+ & java.exe -cp $classes.FullName cn.anxin.local.BackgroundLockTest
+ if ($LASTEXITCODE){throw "Background lock check failed"}
  & java.exe -cp $classes.FullName cn.anxin.local.ClipboardLeaseTest
  if ($LASTEXITCODE){throw "Clipboard lease check failed"}
  & java.exe -cp $classes.FullName cn.anxin.courier.TimingTest

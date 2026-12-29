@@ -26,6 +26,7 @@ public final class BundledPlugin extends ContentProvider {
             PackageInfo plugin=pm.getPackageArchiveInfo(tmp.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
             PackageInfo own=pm.getPackageInfo(c.getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
             if(plugin==null||!PACKAGE.equals(plugin.packageName)||plugin.signingInfo==null||
+               plugin.getLongVersionCode()!=own.getLongVersionCode()||
                !Arrays.equals(own.signingInfo.getApkContentsSigners(),plugin.signingInfo.getApkContentsSigners()))
                 throw new SecurityException();
             if(!tmp.renameTo(file(c)))throw new IOException();

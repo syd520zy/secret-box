@@ -41,11 +41,7 @@ watch([size, enabled, exclude], refresh, { immediate: true })
       autocomplete="off"
       @submit.prevent="password && emit('apply', password)"
     >
-      <h2>
-        随机生成强密码<button type="button" class="link" @click="emit('cancel')" :disabled="busy">
-          取消
-        </button>
-      </h2>
+      <h2>随机生成强密码</h2>
       <label
         >密码长度（8～128 位）<input
           type="number"
@@ -74,9 +70,12 @@ watch([size, enabled, exclude], refresh, { immediate: true })
         </button>
       </div>
       <small v-if="stage">先加密暂存，再从详情复制。原密码保留到你确认改密成功。</small>
-      <button class="primary confirm" :disabled="!password || busy">
-        {{ stage ? '暂存新密码' : '填入密码' }}
-      </button>
+      <div class="split-actions">
+        <button type="button" @click="emit('cancel')" :disabled="busy">取消</button>
+        <button class="primary confirm" :disabled="!password || busy">
+          {{ stage ? '暂存新密码' : '填入密码' }}
+        </button>
+      </div>
     </form>
   </div>
 </template>

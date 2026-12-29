@@ -1,4 +1,4 @@
-import { item, labels, type Kind, type RecordItem } from './model'
+import { categoryScope, item, labels, type Kind, type RecordItem } from './model'
 import { validateAliases, type FieldAlias } from './intake'
 
 export type TemplateField = { label: string; kind: 'text' | 'hidden' | 'date' }
@@ -23,9 +23,9 @@ const builtins = [
     'insurance',
     'document',
     'note',
-    'wallet',
+    'exchange',
     'vps',
-    ...Object.keys(labels),
+    ...Object.keys(labels).map(categoryScope),
   ]),
 ]
 export function defaults(): Preferences {
@@ -41,6 +41,7 @@ export function defaults(): Preferences {
   }
 }
 export function tileName(id: string, prefs: Preferences) {
+  if (id === 'exchange') return '交易所与钱包'
   return Object.hasOwn(labels, id)
     ? labels[id as Kind]
     : prefs.templates.find((t) => t.id === id)?.name || '自定义资料'
@@ -48,7 +49,7 @@ export function tileName(id: string, prefs: Preferences) {
 export function tileFor(row: RecordItem, prefs: Preferences) {
   return row.category === 'note' && row.templateId && prefs.templates.some((t) => t.id === row.templateId)
     ? row.templateId
-    : row.category
+    : categoryScope(row.category)
 }
 export function newFromTemplate(template: Template) {
   const row = item('note')
@@ -111,8 +112,11 @@ export function preferences(input?: Preferences, stored = false): Preferences {
     }
   })
   if (!Array.isArray(input.order) || !Array.isArray(input.hidden)) throw Error('分类设置无效')
-  const order = [...new Set([...input.order.filter((k) => ids.has(k)), ...ids])]
+  const order = [...new Set([...input.order.map(categoryScope).filter((k) => ids.has(k)), ...ids])]
   const hidden = [...new Set(input.hidden.filter((k) => ids.has(k)))]
+  // In old backups, either of the two visible entries keeps the shared entry on the home page.
+  if (input.order.includes('wallet') && !input.hidden.includes('wallet') && hidden.includes('exchange'))
+    hidden.splice(hidden.indexOf('exchange'), 1)
   if (hidden.length === order.length) throw Error('请至少保留一个首页分类')
   return {
     order,

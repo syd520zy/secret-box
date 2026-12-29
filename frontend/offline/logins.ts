@@ -5,7 +5,7 @@ export const fields = ['username', 'password'] as const
 export type LoginField = (typeof fields)[number]
 export const names = { username: '账号', password: '密码' }
 export const activeLogin = (r: RecordItem) =>
-  !r.deleted_at && !r.archived_at && r.data.usage !== '设备 / 门锁'
+  !r.deleted_at && !r.archived_at && !['设备 / 门锁', '银行支付密码'].includes(r.data.usage)
 export const loginType = (r: RecordItem) => ['account', 'exchange', 'vps'].includes(r.category)
 export const fillAccount = (r: RecordItem) => activeLogin(r) && r.category === 'account'
 export function fillLabel(r: RecordItem) {
